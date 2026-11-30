@@ -215,9 +215,15 @@ function copiarAgora(t) {
 
 document.addEventListener('click', (e) => {
   const copiar = e.target.closest('.sei-copiar');
-  if (!copiar) return;
-  e.preventDefault();
+  const numero = e.target.closest('.copiar-num');
+  if (!copiar && !numero) return;
+  e.preventDefault(); // também evita abrir o cartão quando o botão está dentro de um link
   e.stopPropagation();
+  if (numero) {
+    copiarAgora(numero.dataset.texto);
+    toast('Número do processo copiado.');
+    return;
+  }
   copiarAgora(copiar.dataset.sei);
   toast('Número SEI copiado.');
 });
@@ -783,7 +789,7 @@ async function telaProcessos(c) {
         <div class="topo-card">
           <div style="min-width:0">
             <div style="font-weight:600">${esc(p.titulo || p.cliente || 'Processo sem título')}</div>
-            <div class="mono small muted">${esc(formatarCnj(p.numero))}</div>
+            <div class="mono small muted">${esc(formatarCnj(p.numero))} <button type="button" class="btn pequeno copiar-num" data-texto="${esc(formatarCnj(p.numero))}" title="Copiar o número do processo">Copiar</button></div>
           </div>
           ${novos ? `<span class="badge novo">${novos} nova(s)</span>` : ''}
         </div>
@@ -1001,7 +1007,7 @@ async function telaProcesso(c, id, abaInicial) {
   c.innerHTML = `
     <div class="card">
       <div class="secao-titulo" style="margin-top:0">
-        <div><div class="mono">${esc(formatarCnj(p.numero))}</div>
+        <div><div class="mono">${esc(formatarCnj(p.numero))} <button type="button" class="btn pequeno copiar-num" data-texto="${esc(formatarCnj(p.numero))}" title="Copiar o número do processo">Copiar</button></div>
           <div class="acoes small" style="margin-top:.35rem">
             <span class="badge ${p.status === 'ativo' ? 'ok' : ''}">${STATUS[p.status]}</span>
             ${seloAudiencia(p)}
