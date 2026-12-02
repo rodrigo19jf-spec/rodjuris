@@ -28,15 +28,24 @@ export async function intervaloHoras(db) {
 }
 
 /** Grava publicações novas; devolve apenas as que ainda não existiam. */
-async function gravarPublicacoes(db, itens, { processoId = null, linhaDeBase = false } = {}) {
+async function gravarPublicacoes(db, itens, { processoId = null, recursoId = null, linhaDeBase = false } = {}) {
   const novas = [];
   for (const p of itens) {
-    const pid = processoId ?? (await db.get('SELECT id FROM processos WHERE numero = ?', p.numero_processo))?.id ?? null;
+    let pid = processoId;
+    let rid = recursoId;
+    if (pid == null) {
+      pid = (await db.get('SELECT id FROM processos WHERE numero = ?', p.numero_processo))?.id ?? null;
+      if (pid == null) {
+        const rec = await db.get('SELECT id, processo_id FROM recursos WHERE numero = ? ORDER BY id LIMIT 1', p.numero_processo);
+        if (rec) [pid, rid] = [rec.processo_id, rec.id];
+      }
+    }
     const r = await db.run(
-      `INSERT INTO publicacoes (processo_id, origem, external_id, numero_processo, data_disponibilizacao, tribunal, orgao, tipo, texto, link, lida)
-       VALUES (?, 'djen', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO publicacoes (processo_id, recurso_id, origem, external_id, numero_processo, data_disponibilizacao, tribunal, orgao, tipo, texto, link, lida)
+       VALUES (?, ?, 'djen', ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (origem, external_id) DO NOTHING`,
       pid,
+      rid,
       p.external_id,
       p.numero_processo,
       p.data_disponibilizacao,
@@ -50,8 +59,9 @@ async function gravarPublicacoes(db, itens, { processoId = null, linhaDeBase = f
     if (r.rowCount > 0) novas.push({ ...p, processo_id: pid });
     else if (pid) {
       await db.run(
-        "UPDATE publicacoes SET processo_id = ? WHERE origem = 'djen' AND external_id = ? AND processo_id IS NULL",
+        "UPDATE publicacoes SET processo_id = ?, recurso_id = ? WHERE origem = 'djen' AND external_id = ? AND processo_id IS NULL",
         pid,
+        rid,
         p.external_id,
       );
     }
@@ -59,14 +69,17 @@ async function gravarPublicacoes(db, itens, { processoId = null, linhaDeBase = f
   return novas;
 }
 
-async function gravarAndamentos(db, processoId, movimentos, { linhaDeBase = false, fonte = 'datajud' } = {}) {
+async function gravarAndamentos(db, processoId, movimentos, { linhaDeBase = false, fonte = 'datajud', recursoId = null } = {}) {
   const novos = [];
-  for (const m of movimentos) {
+  for (const original of movimentos) {
+    // Andamentos de recurso ficam no processo principal, com chave própria (não colidem com os do processo).
+    const m = recursoId ? { ...original, external_key: `rec${recursoId}|${original.external_key}` } : original;
     const r = await db.run(
-      `INSERT INTO andamentos (processo_id, external_key, data, nome, complemento, lida, fonte)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO andamentos (processo_id, recurso_id, external_key, data, nome, complemento, lida, fonte)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (processo_id, external_key) DO NOTHING`,
       processoId,
+      recursoId,
       m.external_key,
       m.data,
       m.nome,
@@ -164,9 +177,9 @@ function deveConsultarEproc(processo) {
   return !processo.eproc_verificado_em || Date.now() - new Date(processo.eproc_verificado_em).getTime() > DIAS_RECHECAR_PJE_AUSENTE * DIA;
 }
 
-async function preencherCadastro(db, processoId, dados) {
+async function preencherCadastro(db, processoId, dados, tabela = 'processos') {
   await db.run(
-    `UPDATE processos SET
+    `UPDATE ${tabela} SET
        tribunal = COALESCE(NULLIF(tribunal, ''), ?),
        classe   = CASE WHEN classe IS NULL OR classe = '' OR classe LIKE 'Classe CNJ %' THEN COALESCE(?, classe) ELSE classe END,
        orgao    = COALESCE(NULLIF(orgao, ''), ?),
@@ -189,18 +202,21 @@ async function preencherCadastro(db, processoId, dados) {
 export async function verificarProcesso(
   db,
   processo,
-  { fetchFn = fetch, avisar = true, djen: usarDjen = true, datajud: usarDatajud = true, pje: usarPje = true, eproc: usarEproc = true } = {},
+  { fetchFn = fetch, avisar = true, djen: usarDjen = true, datajud: usarDatajud = true, pje: usarPje = true, eproc: usarEproc = true, recurso = null } = {},
 ) {
-  const linhaDeBase = !processo.ultima_verificacao; // publicações
+  // Recurso vinculado: consulta o número do recurso e guarda tudo no processo principal.
+  const alvo = recurso || processo;
+  const tabela = recurso ? 'recursos' : 'processos';
+  const linhaDeBase = !alvo.ultima_verificacao; // publicações
   const desde = linhaDeBase
     ? new Date(Date.now() - DIAS_LINHA_DE_BASE * DIA)
-    : new Date(new Date(processo.ultima_verificacao).getTime() - DIAS_MARGEM * DIA);
+    : new Date(new Date(alvo.ultima_verificacao).getTime() - DIAS_MARGEM * DIA);
   const erros = [];
   const avisosAndamentos = []; // andamentos novos (fora da linha de base) para avisar
   const agora = agoraIso();
 
   const promessaDjen = usarDjen
-    ? buscarPublicacoesDjen({ numeroProcesso: processo.numero }, desde, { fetchFn }).then(
+    ? buscarPublicacoesDjen({ numeroProcesso: alvo.numero }, desde, { fetchFn }).then(
         (v) => ({ ok: true, v }),
         (e) => ({ ok: false, e }),
       )
@@ -209,81 +225,81 @@ export async function verificarProcesso(
   // 1) PJe do TJMG (rápido e direto do tribunal), quando aplicável.
   let pjeAtivo = false;
   let migrouAgora = null;
-  if (usarPje && deveConsultarPje(processo)) {
+  if (usarPje && deveConsultarPje(alvo)) {
     try {
-      const pje = await buscarProcessoPjeTjmg(processo.numero, { fetchFn });
+      const pje = await buscarProcessoPjeTjmg(alvo.numero, { fetchFn });
       if (!pje) {
-        await db.run("UPDATE processos SET pje_situacao = 'ausente', pje_verificado_em = ? WHERE id = ?", agora, processo.id);
+        await db.run(`UPDATE ${tabela} SET pje_situacao = 'ausente', pje_verificado_em = ? WHERE id = ?`, agora, alvo.id);
       } else {
-        const baseDoPje = !processo.pje_em;
-        const novos = await gravarAndamentos(db, processo.id, pje.movimentos, { linhaDeBase: baseDoPje, fonte: 'pje' });
+        const baseDoPje = !alvo.pje_em;
+        const novos = await gravarAndamentos(db, processo.id, pje.movimentos, { recursoId: recurso?.id ?? null, linhaDeBase: baseDoPje, fonte: 'pje' });
         if (!baseDoPje) avisosAndamentos.push(...novos);
-        await preencherCadastro(db, processo.id, pje);
+        await preencherCadastro(db, alvo.id, pje, tabela);
         const situacao = pje.migrado ? 'migrado' : 'ativo';
-        if (pje.migrado && processo.pje_situacao !== 'migrado') migrouAgora = pje.migrado;
+        if (pje.migrado && alvo.pje_situacao !== 'migrado') migrouAgora = pje.migrado;
         await db.run(
-          'UPDATE processos SET pje_situacao = ?, pje_em = COALESCE(pje_em, ?), pje_verificado_em = ? WHERE id = ?',
+          `UPDATE ${tabela} SET pje_situacao = ?, pje_em = COALESCE(pje_em, ?), pje_verificado_em = ? WHERE id = ?`,
           situacao,
           agora,
           agora,
-          processo.id,
+          alvo.id,
         );
         pjeAtivo = situacao === 'ativo';
       }
     } catch (e) {
       if (!e?.temporario) erros.push(`PJe TJMG: ${e?.message || e}`);
-      pjeAtivo = processo.pje_situacao === 'ativo'; // instabilidade: não cai para o DataJud nesta rodada
+      pjeAtivo = alvo.pje_situacao === 'ativo'; // instabilidade: não cai para o DataJud nesta rodada
     }
   }
 
   // 2) eproc do TJMG pelo webservice oficial (MNI), com o login do advogado.
   let eprocAtivo = false;
-  if (!pjeAtivo && usarEproc && eprocDisponivel(processo.numero) && deveConsultarEproc(processo)) {
+  if (!pjeAtivo && usarEproc && eprocDisponivel(alvo.numero) && deveConsultarEproc(alvo)) {
     try {
-      const ep = await buscarProcessoEproc(processo.numero, { fetchFn });
+      const ep = await buscarProcessoEproc(alvo.numero, { fetchFn });
       if (!ep) {
-        await db.run("UPDATE processos SET eproc_situacao = 'ausente', eproc_verificado_em = ? WHERE id = ?", agora, processo.id);
+        await db.run(`UPDATE ${tabela} SET eproc_situacao = 'ausente', eproc_verificado_em = ? WHERE id = ?`, agora, alvo.id);
       } else {
-        const baseDoEproc = !processo.eproc_em;
-        const novos = await gravarAndamentos(db, processo.id, ep.movimentos, { linhaDeBase: baseDoEproc, fonte: 'eproc' });
+        const baseDoEproc = !alvo.eproc_em;
+        const novos = await gravarAndamentos(db, processo.id, ep.movimentos, { recursoId: recurso?.id ?? null, linhaDeBase: baseDoEproc, fonte: 'eproc' });
         if (!baseDoEproc) {
           avisosAndamentos.push(...novos);
           if (avisar) await sugerirPrazosDeAndamentos(db, processo, novos);
         }
-        await preencherCadastro(db, processo.id, { ...ep, classe: await textoClasse(db, ep.classeCodigo, { fetchFn }) });
+        await preencherCadastro(db, alvo.id, { ...ep, classe: await textoClasse(db, ep.classeCodigo, { fetchFn }) }, tabela);
         await db.run(
-          "UPDATE processos SET eproc_situacao = 'ativo', eproc_em = COALESCE(eproc_em, ?), eproc_verificado_em = ? WHERE id = ?",
+          `UPDATE ${tabela} SET eproc_situacao = 'ativo', eproc_em = COALESCE(eproc_em, ?), eproc_verificado_em = ? WHERE id = ?`,
           agora,
           agora,
-          processo.id,
+          alvo.id,
         );
         eprocAtivo = true;
       }
     } catch (e) {
       if (!e?.temporario) erros.push(e?.message || String(e));
-      eprocAtivo = processo.eproc_situacao === 'ativo' && !!e?.temporario; // instabilidade: não cai para o DataJud
+      eprocAtivo = alvo.eproc_situacao === 'ativo' && !!e?.temporario; // instabilidade: não cai para o DataJud
     }
   }
 
   // 3) DataJud, só se o processo não estiver sendo acompanhado pelo PJe nem pelo eproc.
-  let datajudPendente = Number(processo.datajud_pendente || 0);
+  let datajudPendente = Number(alvo.datajud_pendente || 0);
   if (usarDatajud && (pjeAtivo || eprocAtivo)) {
     datajudPendente = 0;
-    await db.run('UPDATE processos SET datajud_pendente = 0 WHERE id = ?', processo.id);
+    await db.run(`UPDATE ${tabela} SET datajud_pendente = 0 WHERE id = ?`, alvo.id);
   } else if (usarDatajud) {
-    const linhaDeBaseDJ = !processo.datajud_em; // só a 1ª resposta bem-sucedida do DataJud
+    const linhaDeBaseDJ = !alvo.datajud_em; // só a 1ª resposta bem-sucedida do DataJud
     if (await dataJudPausado(db)) {
       datajudPendente = 1;
     } else {
       try {
-        const dj = await buscarProcessoDataJud(processo.numero, { fetchFn });
+        const dj = await buscarProcessoDataJud(alvo.numero, { fetchFn });
         datajudPendente = 0;
         if (dj) {
-          const novos = await gravarAndamentos(db, processo.id, dj.movimentos, { linhaDeBase: linhaDeBaseDJ, fonte: 'datajud' });
+          const novos = await gravarAndamentos(db, processo.id, dj.movimentos, { recursoId: recurso?.id ?? null, linhaDeBase: linhaDeBaseDJ, fonte: 'datajud' });
           if (!linhaDeBaseDJ) avisosAndamentos.push(...novos);
-          await preencherCadastro(db, processo.id, dj);
+          await preencherCadastro(db, alvo.id, dj, tabela);
         }
-        await db.run('UPDATE processos SET datajud_em = ? WHERE id = ?', agora, processo.id);
+        await db.run(`UPDATE ${tabela} SET datajud_em = ? WHERE id = ?`, agora, alvo.id);
       } catch (e) {
         if (e?.temporario) {
           datajudPendente = 1; // instabilidade do CNJ: tenta de novo em breve, sem tratar como erro
@@ -293,32 +309,32 @@ export async function verificarProcesso(
         }
       }
     }
-    await db.run('UPDATE processos SET datajud_pendente = ?, datajud_tentativa = ? WHERE id = ?', datajudPendente, agora, processo.id);
+    await db.run(`UPDATE ${tabela} SET datajud_pendente = ?, datajud_tentativa = ? WHERE id = ?`, datajudPendente, agora, alvo.id);
   }
 
   // 4) Publicações do DJEN.
   let novasPubs = [];
   if (promessaDjen) {
     const r = await promessaDjen;
-    if (r.ok) novasPubs = await gravarPublicacoes(db, r.v, { processoId: processo.id, linhaDeBase });
+    if (r.ok) novasPubs = await gravarPublicacoes(db, r.v, { processoId: processo.id, recursoId: recurso?.id ?? null, linhaDeBase });
     else erros.push(`DJEN: ${r.e?.message || r.e}`);
     await db.run(
-      'UPDATE processos SET ultima_verificacao = ?, erro_verificacao = ? WHERE id = ?',
+      `UPDATE ${tabela} SET ultima_verificacao = ?, erro_verificacao = ? WHERE id = ?`,
       agoraIso(),
       erros.length ? erros.join(' | ') : null,
-      processo.id,
+      alvo.id,
     );
   }
 
-  const nome = processo.titulo || processo.cliente || formatarCnj(processo.numero);
+  const nome = `${recurso ? `${rotuloRecurso(recurso)} — ` : ''}${processo.titulo || processo.cliente || formatarCnj(processo.numero)}`;
   if (avisar && !linhaDeBase && novasPubs.length > 0) {
     await notificar(db, {
       tipo: 'publicacao',
       titulo: `${novasPubs.length} nova(s) publicação(ões) — ${nome}`,
-      mensagem: `${formatarCnj(processo.numero)}: ${resumo(novasPubs[0].tipo || novasPubs[0].texto, 140)}`,
+      mensagem: `${formatarCnj(alvo.numero)}: ${resumo(novasPubs[0].tipo || novasPubs[0].texto, 140)}`,
       link: `/#/processos/${processo.id}?aba=publicacoes`,
       emailTexto: textoEmailPublicacoes(
-        `Novas publicações no DJEN para o processo ${formatarCnj(processo.numero)} (${nome}).`,
+        `Novas publicações no DJEN para o processo ${formatarCnj(alvo.numero)} (${nome}).`,
         novasPubs,
       ),
     });
@@ -332,16 +348,16 @@ export async function verificarProcesso(
       titulo: `${avisosAndamentos.length} novo(s) andamento(s) — ${nome}`,
       mensagem: `${avisosAndamentos[0].nome}`,
       link: `/#/processos/${processo.id}?aba=andamentos`,
-      emailTexto: `Novas movimentações no processo ${formatarCnj(processo.numero)} (${nome}):\n\n${linhas}`,
+      emailTexto: `Novas movimentações no processo ${formatarCnj(alvo.numero)} (${nome}):\n\n${linhas}`,
     });
   }
-  if (avisar && migrouAgora && processo.pje_em) {
+  if (avisar && migrouAgora && alvo.pje_em) {
     await notificar(db, {
       tipo: 'andamento',
       titulo: `Processo migrado do PJe para o eproc — ${nome}`,
-      mensagem: `${formatarCnj(processo.numero)}: os andamentos passam a vir do DataJud.`,
+      mensagem: `${formatarCnj(alvo.numero)}: os andamentos passam a vir do DataJud.`,
       link: `/#/processos/${processo.id}?aba=andamentos`,
-      emailTexto: `O processo ${formatarCnj(processo.numero)} (${nome}) foi migrado do PJe para o eproc no TJMG (${formatarDataHora(migrouAgora.data)}).\nA partir de agora, os andamentos serão acompanhados pelo DataJud e as publicações continuam pelo DJEN.`,
+      emailTexto: `O processo ${formatarCnj(alvo.numero)} (${nome}) foi migrado do PJe para o eproc no TJMG (${formatarDataHora(migrouAgora.data)}).\nA partir de agora, os andamentos serão acompanhados pelo DataJud e as publicações continuam pelo DJEN.`,
     });
   }
 
@@ -354,6 +370,31 @@ export async function verificarProcesso(
     pje: pjeAtivo,
     eproc: eprocAtivo,
   };
+}
+
+export const TIPOS_RECURSO = {
+  agravo_instrumento: 'Agravo de instrumento',
+  apelacao: 'Apelação',
+  agravo_interno: 'Agravo interno',
+  embargos_declaracao: 'Embargos de declaração',
+  recurso_especial: 'Recurso especial',
+  recurso_extraordinario: 'Recurso extraordinário',
+  agravo_resp_re: 'Agravo em REsp/RE',
+  outro: 'Recurso',
+};
+export const rotuloRecurso = (r) => `${TIPOS_RECURSO[r.tipo] || 'Recurso'} ${formatarCnj(r.numero)}`;
+
+/** Verifica o processo e, em seguida, cada recurso vinculado a ele. */
+export async function verificarComRecursos(db, processo, opcoes = {}) {
+  const total = await verificarProcesso(db, processo, opcoes);
+  const recursos = await db.all('SELECT * FROM recursos WHERE processo_id = ? ORDER BY id', processo.id);
+  for (const rec of recursos) {
+    const r = await verificarProcesso(db, processo, { ...opcoes, recurso: rec });
+    total.publicacoes += r.publicacoes;
+    total.andamentos += r.andamentos;
+    total.erros.push(...r.erros.map((e) => `Recurso ${formatarCnj(rec.numero)}: ${e}`));
+  }
+  return total;
 }
 
 /** Nova tentativa só no DataJud para os processos que ficaram pendentes (respeitando a pausa e o prazo). */
@@ -373,7 +414,22 @@ export async function retentarDataJud(db, { fetchFn = fetch, prazoMs = Infinity,
     const v = await verificarProcesso(db, p, { fetchFn, djen: false, pje: false, eproc: false });
     r.processos++;
     r.andamentos += v.andamentos;
-    if (v.datajudPendente) break; // continua instável: tenta de novo no próximo ciclo
+    if (v.datajudPendente) return r; // continua instável: tenta de novo no próximo ciclo
+  }
+  const recursos = await db.all(
+    `SELECT r.* FROM recursos r JOIN processos p ON p.id = r.processo_id
+     WHERE p.monitorar = 1 AND p.status <> 'encerrado' AND r.datajud_pendente = 1
+       AND (r.datajud_tentativa IS NULL OR r.datajud_tentativa < ?)
+     ORDER BY r.datajud_tentativa NULLS FIRST`,
+    limite,
+  );
+  for (const rec of recursos) {
+    if (Date.now() - inicio > prazoMs) break;
+    const p = await db.get('SELECT * FROM processos WHERE id = ?', rec.processo_id);
+    const v = await verificarProcesso(db, p, { fetchFn, djen: false, pje: false, eproc: false, recurso: rec });
+    r.processos++;
+    r.andamentos += v.andamentos;
+    if (v.datajudPendente) break;
   }
   return r;
 }
@@ -439,7 +495,7 @@ export async function verificarTudo(db, { fetchFn = fetch, pausaMs = 1500, forca
         resultado.pendentes = lista.length - i;
         break;
       }
-      const r = await verificarProcesso(db, p, { fetchFn });
+      const r = await verificarComRecursos(db, p, { fetchFn });
       resultado.processos++;
       resultado.publicacoes += r.publicacoes;
       resultado.andamentos += r.andamentos;

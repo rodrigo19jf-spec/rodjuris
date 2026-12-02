@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS processos (
 
 CREATE TABLE IF NOT EXISTS publicacoes (
   id SERIAL PRIMARY KEY,
+  recurso_id INTEGER,                      -- publicação de um recurso vinculado
   processo_id INTEGER REFERENCES processos(id) ON DELETE SET NULL,
   origem TEXT NOT NULL DEFAULT 'djen',
   external_id TEXT NOT NULL,
@@ -78,6 +79,7 @@ CREATE INDEX IF NOT EXISTS ix_publicacoes_processo ON publicacoes(processo_id);
 
 CREATE TABLE IF NOT EXISTS andamentos (
   id SERIAL PRIMARY KEY,
+  recurso_id INTEGER,                      -- andamento de um recurso vinculado (null = do próprio processo)
   processo_id INTEGER NOT NULL REFERENCES processos(id) ON DELETE CASCADE,
   external_key TEXT NOT NULL,
   data TEXT,
@@ -174,6 +176,22 @@ CREATE TABLE IF NOT EXISTS fluxos (
   criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL},
   atualizado_em TEXT NOT NULL DEFAULT ${AGORA_SQL}
 );
+
+CREATE TABLE IF NOT EXISTS recursos (
+  id SERIAL PRIMARY KEY,
+  processo_id INTEGER NOT NULL REFERENCES processos(id) ON DELETE CASCADE,
+  numero TEXT NOT NULL,                    -- 20 dígitos (CNJ)
+  tipo TEXT,                               -- agravo_instrumento, apelacao, ...
+  observacao TEXT,
+  tribunal TEXT, orgao TEXT, classe TEXT, assunto TEXT,
+  ultima_verificacao TEXT, erro_verificacao TEXT,
+  pje_situacao TEXT, pje_em TEXT, pje_verificado_em TEXT,
+  eproc_situacao TEXT, eproc_em TEXT, eproc_verificado_em TEXT,
+  datajud_em TEXT, datajud_pendente INTEGER NOT NULL DEFAULT 0, datajud_tentativa TEXT,
+  criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL},
+  UNIQUE (processo_id, numero)
+);
+CREATE INDEX IF NOT EXISTS ix_recursos_numero ON recursos(numero);
 
 CREATE TABLE IF NOT EXISTS config (
   chave TEXT PRIMARY KEY,
@@ -275,6 +293,24 @@ const MIGRACOES = [
   `ALTER TABLE processos ADD COLUMN IF NOT EXISTS proxima_consulta TEXT;
    ALTER TABLE processos ADD COLUMN IF NOT EXISTS consulta_intervalo INTEGER NOT NULL DEFAULT 7;
    ALTER TABLE processos ADD COLUMN IF NOT EXISTS ultima_consulta TEXT;`,
+  // Recursos vinculados ao processo (monitorados junto com ele).
+  `CREATE TABLE IF NOT EXISTS recursos (
+  id SERIAL PRIMARY KEY,
+  processo_id INTEGER NOT NULL REFERENCES processos(id) ON DELETE CASCADE,
+  numero TEXT NOT NULL,                    -- 20 dígitos (CNJ)
+  tipo TEXT,                               -- agravo_instrumento, apelacao, ...
+  observacao TEXT,
+  tribunal TEXT, orgao TEXT, classe TEXT, assunto TEXT,
+  ultima_verificacao TEXT, erro_verificacao TEXT,
+  pje_situacao TEXT, pje_em TEXT, pje_verificado_em TEXT,
+  eproc_situacao TEXT, eproc_em TEXT, eproc_verificado_em TEXT,
+  datajud_em TEXT, datajud_pendente INTEGER NOT NULL DEFAULT 0, datajud_tentativa TEXT,
+  criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL},
+  UNIQUE (processo_id, numero)
+);
+CREATE INDEX IF NOT EXISTS ix_recursos_numero ON recursos(numero);
+   ALTER TABLE andamentos ADD COLUMN IF NOT EXISTS recurso_id INTEGER;
+   ALTER TABLE publicacoes ADD COLUMN IF NOT EXISTS recurso_id INTEGER;`,
 ];
 
 /** Cria as tabelas (se preciso) e aplica as migrações pendentes. `exec` roda SQL sem parâmetros. */

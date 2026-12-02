@@ -258,6 +258,58 @@ function seloAudiencia(p) {
   return `<span class="badge ${urgente ? 'erro' : 'audiencia'}" title="Audiência agendada (veja o menu Audiências)">🗓 Audiência ${textoDataHora(data, hora)}</span>`;
 }
 
+const TIPOS_RECURSO = {
+  agravo_instrumento: 'Agravo de instrumento',
+  apelacao: 'Apelação',
+  agravo_interno: 'Agravo interno',
+  embargos_declaracao: 'Embargos de declaração',
+  recurso_especial: 'Recurso especial',
+  recurso_extraordinario: 'Recurso extraordinário',
+  agravo_resp_re: 'Agravo em REsp/RE',
+  outro: 'Outro recurso',
+};
+const nomeRecurso = (r) => TIPOS_RECURSO[r?.tipo] || 'Recurso';
+/** Etiqueta para andamentos/publicações que vieram de um recurso. */
+function seloRecurso(item, recursos) {
+  if (!item.recurso_id) return '';
+  const r = (recursos || []).find((x) => x.id === item.recurso_id);
+  return `<span class="badge recurso" title="${r ? esc(formatarCnj(r.numero)) : ''}">↪ ${esc(r ? nomeRecurso(r) : 'Recurso')}${r ? ` ${esc(formatarCnj(r.numero).slice(0, 15))}` : ''}</span>`;
+}
+
+function formRecurso(processoId, r = null, aoSalvar) {
+  const editando = !!r?.id;
+  abrirModal(editando ? 'Editar recurso' : 'Vincular recurso', `
+    <form id="form-recurso">
+      <div class="campo"><label for="r-numero">Número do recurso (CNJ) *</label>
+        <input id="r-numero" inputmode="numeric" placeholder="0000000-00.0000.0.00.0000" ${editando ? 'disabled' : 'required'} value="${esc(r ? formatarCnj(r.numero) : '')}">
+        ${editando ? '<div class="ajuda">Para trocar o número, exclua e vincule de novo.</div>' : '<div class="ajuda">Use quando o recurso tem número próprio (ex.: agravo de instrumento). A apelação no eproc costuma seguir com o mesmo número do processo — nesse caso não precisa cadastrar.</div>'}</div>
+      <div class="campo"><label for="r-tipo">Tipo</label>
+        <select id="r-tipo">${Object.entries(TIPOS_RECURSO).map(([k, v]) => `<option value="${k}" ${(r?.tipo || 'agravo_instrumento') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      <div class="campo"><label for="r-obs">Observação <span class="muted small">(opcional)</span></label>
+        <input id="r-obs" maxlength="500" placeholder="Ex.: efeito suspensivo deferido" value="${esc(r?.observacao || '')}"></div>
+      <div id="erro-recurso" class="alerta-caixa erro" hidden style="margin-top:.75rem"></div>
+      <footer><button type="button" class="btn" data-fechar>Cancelar</button><button class="btn primario">${editando ? 'Salvar' : 'Vincular'}</button></footer>
+    </form>`, {
+    aoAbrir: (m, fechar) => {
+      $('#form-recurso', m).onsubmit = async (e) => {
+        e.preventDefault();
+        const corpo = { tipo: $('#r-tipo', m).value, observacao: $('#r-obs', m).value };
+        if (!editando) corpo.numero = $('#r-numero', m).value;
+        try {
+          await api(editando ? `/recursos/${r.id}` : `/processos/${processoId}/recursos`, { metodo: editando ? 'PUT' : 'POST', corpo });
+          fechar();
+          toast(editando ? 'Recurso atualizado.' : 'Recurso vinculado. Buscando andamentos e publicações dele…');
+          aoSalvar?.();
+        } catch (err) {
+          const caixa = $('#erro-recurso', m);
+          caixa.textContent = err.message;
+          caixa.hidden = false;
+        }
+      };
+    },
+  });
+}
+
 /** Grupo de acompanhamento: diário (atenção diária), monitorado ou arquivado (nenhum dos dois). */
 const grupoProcesso = (p) => (p.acompanhamento_diario ? 'diario' : p.monitorar ? 'monitorados' : 'arquivados');
 const GRUPOS = {
@@ -569,7 +621,7 @@ function ligarLembretes(raiz, lista, aoMudar) {
   );
 }
 
-function htmlPublicacao(p, { mostrarProcesso = true } = {}) {
+function htmlPublicacao(p, { mostrarProcesso = true, recursos = null } = {}) {
   return `
     <li class="${p.lida ? '' : 'nao-lida'}" data-pub="${p.id}">
       <div class="item-linha">
@@ -579,6 +631,7 @@ function htmlPublicacao(p, { mostrarProcesso = true } = {}) {
             ${p.tribunal ? `<span class="badge">${esc(p.tribunal)}</span>` : ''}
             ${p.tipo ? `<span class="badge">${esc(p.tipo)}</span>` : ''}
             ${p.lida ? '' : '<span class="badge novo">Nova</span>'}
+            ${recursos ? seloRecurso(p, recursos) : p.recurso_id ? '<span class="badge recurso">↪ Recurso</span>' : ''}
           </div>
           ${mostrarProcesso ? `<div class="small" style="margin-top:.25rem">${p.processo_id ? `<a href="#/processos/${p.processo_id}">${esc(p.processo_titulo || formatarCnj(p.numero_processo))}</a> · ` : ''}<span class="mono">${esc(formatarCnj(p.numero_processo))}</span>${p.processo_id ? '' : ' <span class="badge aviso">não cadastrado</span>'}</div>` : ''}
           ${p.orgao ? `<div class="small muted">${esc(p.orgao)}</div>` : ''}
@@ -754,7 +807,7 @@ async function telaProcessos(c) {
     </div>
     <p class="small muted" id="ajuda-grupo" style="margin:-.25rem 0 .75rem"></p>
     <div class="filtros">
-      <input type="search" id="busca" placeholder="Buscar por número, SEI, cliente, título…" value="${esc(params.get('q') || '')}" aria-label="Buscar">
+      <input type="search" id="busca" placeholder="Buscar por número (também de recurso), SEI, cliente, título…" value="${esc(params.get('q') || '')}" aria-label="Buscar">
       <select id="filtro-status" aria-label="Situação" style="width:auto">
         <option value="">Todas as situações</option>
         ${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${params.get('status') === k ? 'selected' : ''}>${v}</option>`).join('')}
@@ -814,6 +867,7 @@ async function telaProcessos(c) {
           ${p.tribunal ? `<span class="badge">${esc(p.tribunal)}</span>` : ''}
           ${seloGrupo(p)}
           ${seloConsulta(p)}
+          ${p.total_recursos ? `<span class="badge recurso">↪ ${p.total_recursos} recurso(s)</span>` : ''}
           ${p.erro_verificacao ? '<span class="badge erro">Erro na verificação</span>' : ''}
           ${p.monitorar && p.datajud_pendente && p.pje_situacao !== 'ativo' && p.eproc_situacao !== 'ativo' ? '<span class="badge aviso">Aguardando DataJud</span>' : ''}
           ${p.pje_situacao === 'ativo' ? '<span class="badge ok">PJe TJMG</span>' : ''}
@@ -1067,6 +1121,23 @@ async function telaProcesso(c, id, abaInicial) {
       ${p.erro_verificacao ? `<div class="alerta-caixa erro small" style="margin-top:.5rem">${esc(p.erro_verificacao)}</div>` : ''}
       ${p.monitorar && p.datajud_pendente && p.pje_situacao !== 'ativo' && p.eproc_situacao !== 'ativo' ? `<div class="alerta-caixa small" style="margin-top:.5rem">⏳ <strong>Andamentos aguardando o DataJud:</strong> o sistema do CNJ está instável. O app tenta de novo automaticamente a cada 20 minutos e preenche os dados assim que ele responder.${p.datajud_tentativa ? ` Última tentativa: ${fmtDataHora(p.datajud_tentativa)}.` : ''}</div>` : ''}
     </div>
+    <section class="card recursos-card" style="margin-top:1rem">
+      <div class="secao-titulo" style="margin-top:0"><h2>Recursos vinculados ${p.recursos.length ? `<span class="muted small">(${p.recursos.length})</span>` : ''}</h2>
+        <button class="btn pequeno" id="novo-recurso">${icone('mais')} Vincular recurso</button></div>
+      ${p.recursos.length ? `<ul class="lista">${p.recursos.map((r) => `<li class="item-linha">
+        <div class="corpo">
+          <div class="acoes"><strong>${esc(nomeRecurso(r))}</strong>
+            <span class="mono">${esc(formatarCnj(r.numero))}</span>
+            <button type="button" class="btn pequeno copiar-num" data-texto="${esc(formatarCnj(r.numero))}" title="Copiar o número do recurso">Copiar</button>
+            ${r.eproc_situacao === 'ativo' ? '<span class="badge ok">eproc</span>' : ''}${r.pje_situacao === 'ativo' ? '<span class="badge ok">PJe TJMG</span>' : ''}</div>
+          ${r.classe || r.orgao ? `<div class="small muted">${esc([r.classe, r.orgao].filter(Boolean).join(' · '))}</div>` : ''}
+          ${r.observacao ? `<div class="small" style="margin-top:.15rem">${esc(r.observacao)}</div>` : ''}
+          <div class="small muted">${r.ultima_verificacao ? `Verificado ${relativo(r.ultima_verificacao)}` : p.monitorar ? 'Aguardando a primeira verificação…' : 'Sem monitoramento (o processo está arquivado)'}</div>
+          ${r.erro_verificacao ? `<div class="small" style="color:var(--danger)">${esc(r.erro_verificacao)}</div>` : ''}
+        </div>
+        <div class="acoes" style="flex-wrap:nowrap"><button class="btn pequeno editar-recurso" data-id="${r.id}">Editar</button><button class="btn pequeno perigo excluir-recurso" data-id="${r.id}">Excluir</button></div>
+      </li>`).join('')}</ul>` : '<p class="small muted" style="margin:0">Agravos e outros recursos com número próprio: os andamentos e publicações deles aparecem aqui no processo, marcados com “↪ Recurso”, e avisam como os demais.</p>'}
+    </section>
     ${p.liminar === 'deferida' ? `<section class="card" style="margin-top:1rem;border-left:4px solid ${cumprimentoAberto(p) ? 'var(--warn)' : 'var(--ok)'}">
       <div class="secao-titulo" style="margin-top:0"><h2>Cumprimento da liminar</h2>${seloCumprimento(p)}</div>
       <dl class="dados">
@@ -1097,14 +1168,14 @@ async function telaProcesso(c, id, abaInicial) {
     const alvo = $('#conteudo-aba', c);
     if (nome === 'publicacoes') {
       alvo.innerHTML = p.publicacoes.length
-        ? `<div class="card"><ul class="lista">${p.publicacoes.map((x) => htmlPublicacao(x, { mostrarProcesso: false })).join('')}</ul></div>`
+        ? `<div class="card"><ul class="lista">${p.publicacoes.map((x) => htmlPublicacao(x, { mostrarProcesso: false, recursos: p.recursos })).join('')}</ul></div>`
         : `<div class="card vazio">Nenhuma publicação encontrada no DJEN${p.ultima_verificacao ? '' : ' ainda (a primeira verificação pode levar alguns instantes)'}.</div>`;
       ligarPublicacoes(alvo, () => telaProcesso(c, id, 'publicacoes'));
     } else if (nome === 'andamentos') {
       alvo.innerHTML = p.andamentos.length
         ? `<div class="card"><ul class="lista">${p.andamentos.map((a) => `
             <li class="${a.lida ? '' : 'nao-lida'}"><div class="small muted">${fmtDataHora(a.data)}</div>
-            <div style="font-weight:600">${esc(a.nome)} ${a.lida ? '' : '<span class="badge novo">Novo</span>'} <span class="badge" style="font-weight:500">${{ pje: 'PJe TJMG', eproc: 'eproc TJMG' }[a.fonte] || 'DataJud'}</span></div>
+            <div style="font-weight:600">${esc(a.nome)} ${a.lida ? '' : '<span class="badge novo">Novo</span>'} ${seloRecurso(a, p.recursos)} <span class="badge" style="font-weight:500">${{ pje: 'PJe TJMG', eproc: 'eproc TJMG' }[a.fonte] || 'DataJud'}</span></div>
             ${a.complemento ? `<div class="small muted">${esc(a.complemento)}</div>` : ''}</li>`).join('')}</ul></div>`
         : `<div class="card vazio">${p.datajud_em ? 'Nenhum andamento encontrado no DataJud.' : 'Ainda não foi possível consultar o DataJud (CNJ). Os andamentos aparecerão aqui assim que ele responder.'}</div>`;
     } else if (nome === 'providencias') {
@@ -1185,6 +1256,17 @@ async function telaProcesso(c, id, abaInicial) {
     toast('Próximo passo salvo.');
   };
   $('#salvar-passo').onclick = salvarPasso;
+  const recarregarAqui = () => telaProcesso(c, id, $('.abas button.ativa', c)?.dataset.aba);
+  $('#novo-recurso').onclick = () => formRecurso(id, null, recarregarAqui);
+  $$('.editar-recurso', c).forEach((b) => b.addEventListener('click', () => formRecurso(id, p.recursos.find((r) => String(r.id) === b.dataset.id), recarregarAqui)));
+  $$('.excluir-recurso', c).forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (!(await confirmar('Desvincular este recurso? Os andamentos e publicações dele saem deste processo.'))) return;
+      await api(`/recursos/${b.dataset.id}`, { metodo: 'DELETE' });
+      toast('Recurso desvinculado.');
+      recarregarAqui();
+    }),
+  );
   $('#proxima-consulta')?.addEventListener('change', async (e) => {
     if (!e.target.value) return;
     await api(`/processos/${id}`, { metodo: 'PUT', corpo: { proxima_consulta: e.target.value } });

@@ -381,6 +381,7 @@ test('atualiza banco criado pela versão anterior (migração)', async () => {
   await antigo.exec(`
     CREATE TABLE processos (id SERIAL PRIMARY KEY, numero TEXT NOT NULL UNIQUE, titulo TEXT, ultima_verificacao TEXT, monitorar INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE andamentos (id SERIAL PRIMARY KEY, processo_id INTEGER, external_key TEXT);
+    CREATE TABLE publicacoes (id SERIAL PRIMARY KEY, processo_id INTEGER);
     CREATE TABLE config (chave TEXT PRIMARY KEY, valor TEXT);
     CREATE TABLE push_subscriptions (endpoint TEXT PRIMARY KEY, dados TEXT NOT NULL);
     CREATE TABLE lembretes (id SERIAL PRIMARY KEY, titulo TEXT NOT NULL, data_hora TEXT NOT NULL, concluido INTEGER NOT NULL DEFAULT 0);
@@ -392,7 +393,7 @@ test('atualiza banco criado pela versão anterior (migração)', async () => {
   assert.equal(linhas[0].datajud_em, '2026-11-01T00:00:00.000Z', 'processo que já tinha andamentos não refaz a linha de base');
   assert.equal(linhas[1].datajud_em, null);
   assert.equal(linhas[1].datajud_pendente, 0);
-  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '14');
+  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '15');
   assert.equal(await novo.valor('SELECT COUNT(*)::int FROM fluxos'), 0, 'cria a tabela de fluxos');
   await novo.close();
   fs.rmSync(pasta, { recursive: true, force: true });
@@ -1329,4 +1330,82 @@ test('avisos: clicar marca só aquele como lido; abrir a página marca os que ap
   }
   assert.equal(await lida(a3), 0);
   await db.run('UPDATE notificacoes SET lida = 1');
+});
+
+test('recursos vinculados: cadastro, validação, monitoramento junto com o processo, busca e exclusão', async () => {
+  const { verificarComRecursos } = await import('../server/monitor.js');
+  const antigo = { u: process.env.EPROC_USUARIO, s: process.env.EPROC_SENHA };
+  process.env.EPROC_USUARIO = 'usuario-teste';
+  process.env.EPROC_SENHA = 'senha-teste';
+  try {
+    await db.run("DELETE FROM config WHERE chave = 'datajud_pausa_ate'");
+    const NUM_P = gerarCnj(4242421, '2026', '8', '13', '0024');
+    const NUM_R = gerarCnj(4242422, '2026', '8', '13', '0000'); // agravo de instrumento (2º grau)
+    djen.porProcesso[NUM_P] = [];
+    djen.porProcesso[NUM_R] = [];
+    pjeTjmg.processos = {};
+    mni.processos = {
+      [NUM_P]: [['20261120100000', 'Decisão liminar', 'p1']],
+      [NUM_R]: [['20261122100000', 'Distribuído ao relator', 'r1']],
+    };
+    const proc = (await req('/api/processos', { metodo: 'POST', corpo: { numero: NUM_P, titulo: 'MS com agravo', monitorar: false } })).corpo;
+    await db.run('UPDATE processos SET monitorar = 1 WHERE id = ?', proc.id);
+
+    // Validações.
+    const add = (corpo) => req(`/api/processos/${proc.id}/recursos`, { metodo: 'POST', corpo });
+    assert.equal((await add({ numero: '123', tipo: 'apelacao' })).status, 400);
+    assert.equal((await add({ numero: NUM_P, tipo: 'apelacao' })).status, 400, 'mesmo número do processo');
+    assert.equal((await add({ numero: NUM_R, tipo: 'xyz' })).status, 400, 'tipo inválido');
+    const rec = await add({ numero: formatarCnj(NUM_R), tipo: 'agravo_instrumento', observacao: 'Efeito suspensivo pedido' });
+    assert.equal(rec.status, 201);
+    assert.equal(rec.corpo.numero, NUM_R);
+    assert.equal(rec.corpo.tribunal, 'TJMG');
+    assert.equal((await add({ numero: NUM_R, tipo: 'agravo_instrumento' })).status, 409, 'duplicado');
+
+    // 1ª verificação: linha de base do processo e do recurso, sem avisos.
+    const avisos0 = await db.valor('SELECT COUNT(*)::int FROM notificacoes');
+    let p = await db.get('SELECT * FROM processos WHERE id = ?', proc.id);
+    await verificarComRecursos(db, p, { fetchFn: fetchComEproc });
+    assert.equal(await db.valor('SELECT COUNT(*)::int FROM andamentos WHERE processo_id = ? AND recurso_id IS NULL', proc.id), 1);
+    assert.equal(await db.valor('SELECT COUNT(*)::int FROM andamentos WHERE processo_id = ? AND recurso_id = ? AND lida = 1', proc.id, rec.corpo.id), 1);
+    assert.equal(await db.valor('SELECT COUNT(*)::int FROM notificacoes'), avisos0);
+    let r = await db.get('SELECT * FROM recursos WHERE id = ?', rec.corpo.id);
+    assert.equal(r.eproc_situacao, 'ativo');
+    assert.equal(r.orgao, '3ª Vara Cível de Belo Horizonte', 'preenche os dados do recurso, não do processo');
+    assert.ok(r.ultima_verificacao);
+
+    // Andamento novo no recurso → aviso no processo principal, identificando o recurso.
+    mni.processos[NUM_R].push(['20261126150000', 'Decisão monocrática', 'r2']);
+    p = await db.get('SELECT * FROM processos WHERE id = ?', proc.id);
+    const v = await verificarComRecursos(db, p, { fetchFn: fetchComEproc });
+    assert.equal(v.andamentos, 1);
+    const n = await db.get('SELECT * FROM notificacoes ORDER BY id DESC LIMIT 1');
+    assert.match(n.titulo, /1 novo\(s\) andamento\(s\) — Agravo de instrumento .* — MS com agravo/);
+    assert.equal(n.link, `/#/processos/${proc.id}?aba=andamentos`);
+
+    // Detalhe do processo traz os recursos; andamentos marcados com o recurso.
+    const det = (await req(`/api/processos/${proc.id}`)).corpo;
+    assert.equal(det.recursos.length, 1);
+    assert.equal(det.andamentos.filter((a) => a.recurso_id === rec.corpo.id).length, 2);
+
+    // Busca pelo número do recurso acha o processo; lista mostra a contagem.
+    const busca = (await req(`/api/processos?q=${NUM_R.slice(0, 9)}`)).corpo;
+    assert.deepEqual(busca.map((x) => x.id), [proc.id]);
+    assert.equal(busca[0].total_recursos, 1);
+
+    // Editar tipo/observação.
+    const ed = (await req(`/api/recursos/${rec.corpo.id}`, { metodo: 'PUT', corpo: { tipo: 'apelacao', observacao: '' } })).corpo;
+    assert.equal(ed.tipo, 'apelacao');
+    assert.equal(ed.observacao, null);
+
+    // Excluir o recurso remove os andamentos dele (e só os dele).
+    assert.equal((await req(`/api/recursos/${rec.corpo.id}`, { metodo: 'DELETE' })).status, 200);
+    assert.equal(await db.valor('SELECT COUNT(*)::int FROM andamentos WHERE recurso_id = ?', rec.corpo.id), 0);
+    assert.equal(await db.valor('SELECT COUNT(*)::int FROM andamentos WHERE processo_id = ?', proc.id), 1);
+    assert.equal((await req(`/api/recursos/${rec.corpo.id}`, { metodo: 'DELETE' })).status, 404);
+    await req(`/api/processos/${proc.id}`, { metodo: 'DELETE' });
+  } finally {
+    if (antigo.u === undefined) delete process.env.EPROC_USUARIO; else process.env.EPROC_USUARIO = antigo.u;
+    if (antigo.s === undefined) delete process.env.EPROC_SENHA; else process.env.EPROC_SENHA = antigo.s;
+  }
 });

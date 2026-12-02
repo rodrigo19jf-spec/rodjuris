@@ -14,7 +14,7 @@ import { SITUACOES_CUMPRIMENTO, calcularPrazo, sincronizarCumprimento } from './
 import { dataBrasilia, isoBrasilia } from './prazos.js';
 import { ANTECEDENCIAS_AUDIENCIA, removerLembreteAudiencia, sincronizarLembreteAudiencia } from './audiencia.js';
 import { chavesVapid, configEmail, enviarEmail, enviarPush } from './notificador.js';
-import { executarCiclo, verificarAvisosEproc, verificarProcesso, verificarTudo } from './monitor.js';
+import { executarCiclo, verificarAvisosEproc, verificarProcesso, verificarComRecursos, TIPOS_RECURSO, verificarTudo } from './monitor.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const COOKIE = 'jurify_sessao';
@@ -495,15 +495,16 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
         const q = `%${String(req.query.q).trim()}%`;
         const qd = somenteDigitos(req.query.q);
         where.push(
-          "(p.titulo ILIKE ? OR p.cliente ILIKE ? OR p.parte_contraria ILIKE ? OR p.numero LIKE ? OR regexp_replace(COALESCE(p.sei, ''), '[^0-9]', '', 'g') LIKE ?)",
+          "(p.titulo ILIKE ? OR p.cliente ILIKE ? OR p.parte_contraria ILIKE ? OR p.numero LIKE ? OR regexp_replace(COALESCE(p.sei, ''), '[^0-9]', '', 'g') LIKE ? OR EXISTS (SELECT 1 FROM recursos rc WHERE rc.processo_id = p.id AND rc.numero LIKE ?))",
         );
-        params.push(q, q, q, qd ? `%${qd}%` : q, qd ? `%${qd}%` : '#');
+        params.push(q, q, q, qd ? `%${qd}%` : q, qd ? `%${qd}%` : '#', qd ? `%${qd}%` : '#');
       }
       const rows = await req.db.all(
         `SELECT * FROM (
            SELECT p.*,
              (SELECT COUNT(*)::int FROM publicacoes pu WHERE pu.processo_id = p.id AND pu.lida = 0) AS pub_nao_lidas,
              (SELECT COUNT(*)::int FROM andamentos an WHERE an.processo_id = p.id AND an.lida = 0) AS and_nao_lidos,
+             (SELECT COUNT(*)::int FROM recursos rc WHERE rc.processo_id = p.id) AS total_recursos,
              (SELECT MIN(l.data_hora) FROM lembretes l WHERE l.processo_id = p.id AND l.concluido = 0) AS proximo_lembrete,
              (SELECT a.data || COALESCE(' ' || a.hora, '') FROM audiencias a WHERE a.numero_processo = p.numero AND a.data >= ? ORDER BY a.data, a.hora NULLS LAST LIMIT 1) AS proxima_audiencia
            FROM processos p ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
@@ -577,6 +578,7 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       const p = await processoPorId(req.db, req.params.id);
       if (!p) return erro(res, 404, 'Processo não encontrado.');
       p.audiencias = await req.db.all('SELECT * FROM audiencias WHERE numero_processo = ? ORDER BY data DESC, hora DESC NULLS LAST', p.numero);
+      p.recursos = await req.db.all('SELECT * FROM recursos WHERE processo_id = ? ORDER BY id', p.id);
       [p.publicacoes, p.andamentos, p.lembretes, p.providencias] = await Promise.all([
         req.db.all('SELECT * FROM publicacoes WHERE processo_id = ? ORDER BY data_disponibilizacao DESC, id DESC LIMIT 200', p.id),
         req.db.all('SELECT * FROM andamentos WHERE processo_id = ? ORDER BY data DESC LIMIT 300', p.id),
@@ -792,7 +794,7 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
     a(async (req, res) => {
       const p = await processoPorId(req.db, req.params.id);
       if (!p) return erro(res, 404, 'Processo não encontrado.');
-      res.json(await verificarProcesso(req.db, p, { fetchFn }));
+      res.json(await verificarComRecursos(req.db, p, { fetchFn }));
     }),
   );
 
@@ -804,6 +806,82 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
         await req.db.run('UPDATE publicacoes SET lida = 1 WHERE processo_id = ?', id);
         await req.db.run('UPDATE andamentos SET lida = 1 WHERE processo_id = ?', id);
       }
+      res.json({ ok: true });
+    }),
+  );
+
+  // ───────────── recursos vinculados ao processo ─────────────
+  function dadosRecurso(body, atual = {}) {
+    const out = {};
+    if (body.tipo !== undefined || !atual.id) {
+      if (body.tipo && !TIPOS_RECURSO[body.tipo]) throw new Error('Tipo de recurso inválido.');
+      out.tipo = body.tipo || 'outro';
+    }
+    if (body.observacao !== undefined) out.observacao = texto(body.observacao, 500);
+    return out;
+  }
+
+  app.post(
+    '/api/processos/:id/recursos',
+    a(async (req, res) => {
+      const proc = await processoPorId(req.db, req.params.id);
+      if (!proc) return erro(res, 404, 'Processo não encontrado.');
+      const numero = somenteDigitos(req.body?.numero);
+      if (numero.length !== 20 || !cnjValido(numero)) return erro(res, 400, 'Número do recurso inválido (padrão CNJ, 20 dígitos).');
+      if (numero === proc.numero) {
+        return erro(res, 400, 'Este é o número do próprio processo. Recursos que tramitam com o mesmo número (ex.: apelação no eproc) já são acompanhados pelo processo.');
+      }
+      if (await req.db.get('SELECT 1 FROM recursos WHERE processo_id = ? AND numero = ?', proc.id, numero)) {
+        return erro(res, 409, 'Este recurso já está vinculado ao processo.');
+      }
+      let d;
+      try {
+        d = dadosRecurso(req.body || {});
+      } catch (e) {
+        return erro(res, 400, e.message);
+      }
+      const novo = await req.db.get(
+        'INSERT INTO recursos (processo_id, numero, tipo, observacao, tribunal) VALUES (?, ?, ?, ?, ?) RETURNING *',
+        proc.id,
+        numero,
+        d.tipo,
+        d.observacao ?? null,
+        siglaTribunal(numero),
+      );
+      res.status(201).json(novo);
+      // 1ª consulta em segundo plano: guarda o histórico como linha de base (sem avisos).
+      if (proc.monitorar) emSegundoPlano(verificarProcesso(req.db, proc, { fetchFn, recurso: novo }));
+    }),
+  );
+
+  app.put(
+    '/api/recursos/:id',
+    a(async (req, res) => {
+      const id = idNum(req.params.id);
+      const atual = id ? await req.db.get('SELECT * FROM recursos WHERE id = ?', id) : undefined;
+      if (!atual) return erro(res, 404, 'Recurso não encontrado.');
+      let d;
+      try {
+        d = dadosRecurso(req.body || {}, atual);
+      } catch (e) {
+        return erro(res, 400, e.message);
+      }
+      const cols = Object.keys(d);
+      if (cols.length) {
+        await req.db.run(`UPDATE recursos SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map((c) => d[c]), id);
+      }
+      res.json(await req.db.get('SELECT * FROM recursos WHERE id = ?', id));
+    }),
+  );
+
+  app.delete(
+    '/api/recursos/:id',
+    a(async (req, res) => {
+      const id = idNum(req.params.id);
+      if (!id || !(await req.db.get('SELECT 1 FROM recursos WHERE id = ?', id))) return erro(res, 404, 'Recurso não encontrado.');
+      await req.db.run('DELETE FROM andamentos WHERE recurso_id = ?', id);
+      await req.db.run('DELETE FROM publicacoes WHERE recurso_id = ?', id);
+      await req.db.run('DELETE FROM recursos WHERE id = ?', id);
       res.json({ ok: true });
     }),
   );

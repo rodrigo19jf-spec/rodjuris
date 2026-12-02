@@ -14,6 +14,7 @@ Aplicativo web pessoal para advogados, inspirado no [Jurify](https://github.com/
   - cada registro tem data, hora (opcional), tipo (envio a setor, solicitação/ofício, cumprimento de decisão, audiência, reunião, petição, outro) e descrição;
   - há um lembrete opcional na data (ex.: audiências);
   - os registros podem ser editados e excluídos.
+- **Recursos vinculados** (na página do processo): agravo de instrumento, apelação, embargos, REsp, RE etc. com número próprio. Cada recurso é monitorado junto com o processo (PJe/eproc TJMG, DataJud e DJEN); os andamentos e publicações dele aparecem nas abas do processo com a etiqueta "↪ Recurso" e avisam normalmente. Botão "Copiar" no número, e a busca em Processos também acha pelo número do recurso.
 - **Acompanhamento dos processos em três grupos** (sub-abas em Processos):
   - **📅 Acompanhamento diário**: processos que pedem atenção especial. São sempre monitorados e aparecem no topo do Painel (novidades, próximo passo, último andamento e lembretes). Cada um tem a **próxima consulta aos autos** (data + intervalo, padrão 7 dias): no dia marcado chega um aviso às 8h (celular e e-mail), e o botão **"Consultei hoje"** (ou concluir o lembrete) agenda a próxima, pulando fim de semana e feriado;
   - **Monitorados**: consulta automática de publicações e andamentos, com aviso das novidades;
