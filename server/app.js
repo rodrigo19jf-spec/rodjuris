@@ -1404,6 +1404,31 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       res.json({ naoLidas, itens });
     }),
   );
+  // Clicou no aviso (sininho) → marca só ele como lido.
+  app.post(
+    '/api/notificacoes/:id/lida',
+    a(async (req, res) => {
+      const id = idNum(req.params.id);
+      const r = id ? await req.db.run('UPDATE notificacoes SET lida = 1 WHERE id = ? AND lida = 0', id) : { rowCount: 0 };
+      res.json({ marcadas: r.rowCount });
+    }),
+  );
+  // Abriu uma página (ex.: pela notificação do celular) → marca como lidos os avisos que apontam para ela.
+  app.post(
+    '/api/notificacoes/lidas-por-pagina',
+    a(async (req, res) => {
+      const rota = String(req.body?.rota || '').split('?')[0].replace(/\/+$/, '');
+      if (!/^\/[a-z0-9/_-]+$/i.test(rota)) return res.json({ marcadas: 0 });
+      const link = `/#${rota}`;
+      const r = await req.db.run(
+        'UPDATE notificacoes SET lida = 1 WHERE lida = 0 AND (link = ? OR left(link, ?) = ?)',
+        link,
+        link.length + 1,
+        `${link}?`,
+      );
+      res.json({ marcadas: r.rowCount });
+    }),
+  );
   app.post(
     '/api/notificacoes/marcar-lidas',
     a(async (req, res) => {

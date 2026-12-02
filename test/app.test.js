@@ -1300,3 +1300,33 @@ test('acompanhamento diário: grupos, próximo passo, painel e consulta agendada
   assert.equal(await db.valor('SELECT COUNT(*)::int FROM lembretes WHERE origem = ?', `consulta|${pd.id}`), 0, 'sai do diário → remove o aviso');
   for (const p of [pd, pm, pa]) await req(`/api/processos/${p.id}`, { metodo: 'DELETE' });
 });
+
+test('avisos: clicar marca só aquele como lido; abrir a página marca os que apontam para ela', async () => {
+  await db.run('UPDATE notificacoes SET lida = 1');
+  const criar = async (link) => (await db.get('INSERT INTO notificacoes (tipo, titulo, link) VALUES (?, ?, ?) RETURNING id', 'teste', 'Aviso', link)).id;
+  const a1 = await criar('/#/processos/12?aba=andamentos');
+  const a2 = await criar('/#/processos/12?aba=publicacoes');
+  const a3 = await criar('/#/processos/123?aba=andamentos'); // outro processo (mesmo início do número)
+  const a4 = await criar('/#/lembretes');
+  const a5 = await criar('/#/processos/12');
+  const lida = async (id) => (await db.get('SELECT lida FROM notificacoes WHERE id = ?', id)).lida;
+  const naoLidas = async () => (await req('/api/notificacoes')).corpo.naoLidas;
+  assert.equal(await naoLidas(), 5);
+
+  // Clique no sininho.
+  assert.equal((await req(`/api/notificacoes/${a4}/lida`, { metodo: 'POST' })).corpo.marcadas, 1);
+  assert.equal(await lida(a4), 1);
+  assert.equal(await naoLidas(), 4);
+
+  // Abriu o processo 12 (ex.: tocou na notificação do celular).
+  const r = await req('/api/notificacoes/lidas-por-pagina', { metodo: 'POST', corpo: { rota: '/processos/12' } });
+  assert.equal(r.corpo.marcadas, 3);
+  assert.deepEqual([await lida(a1), await lida(a2), await lida(a5), await lida(a3)], [1, 1, 1, 0]);
+
+  // Rotas inválidas não marcam nada.
+  for (const rota of ['', '/', "/x' OR 1=1", '/%']) {
+    assert.equal((await req('/api/notificacoes/lidas-por-pagina', { metodo: 'POST', corpo: { rota } })).corpo.marcadas, 0, rota);
+  }
+  assert.equal(await lida(a3), 0);
+  await db.run('UPDATE notificacoes SET lida = 1');
+});

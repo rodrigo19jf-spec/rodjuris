@@ -464,7 +464,7 @@ async function alternarAvisos() {
     <div class="secao-titulo" style="margin:.5rem 0"><h3 style="margin:0">Avisos</h3>
       ${n.naoLidas ? '<button class="btn pequeno" id="marcar-avisos">Marcar como lidos</button>' : ''}</div>
     ${n.itens.length ? `<ul class="lista">${n.itens.map((i) => `
-      <li class="${i.lida ? '' : 'nao-lida'}"><a href="${esc(i.link || '#/')}">
+      <li class="${i.lida ? '' : 'nao-lida'}"><a href="${esc(i.link || '#/')}" data-id="${i.id}">
         <div class="titulo" style="font-weight:600">${esc(i.titulo)}</div>
         ${i.mensagem ? `<div class="small muted">${esc(i.mensagem)}</div>` : ''}
         <div class="small muted">${fmtDataHora(i.criado_em)}</div></a></li>`).join('')}</ul>` : '<p class="vazio">Nenhum aviso ainda.</p>'}`;
@@ -474,7 +474,14 @@ async function alternarAvisos() {
     p.hidden = true;
     atualizarContadores();
   });
-  $$('a', p).forEach((a) => a.addEventListener('click', () => (p.hidden = true)));
+  $$('a', p).forEach((a) =>
+    a.addEventListener('click', () => {
+      p.hidden = true;
+      if (a.dataset.id && a.closest('li').classList.contains('nao-lida')) {
+        api(`/notificacoes/${a.dataset.id}/lida`, { metodo: 'POST' }).then(atualizarContadores).catch(() => {});
+      }
+    }),
+  );
 }
 
 function definirTopo(titulo, { voltar = false, acoes = '' } = {}) {
@@ -494,6 +501,12 @@ async function rotear() {
   const c = $('#conteudo');
   c.innerHTML = '<div class="carregando">Carregando…</div>';
   $('#painel-avisos').hidden = true;
+  // Avisos que apontam para esta página (ex.: tocou na notificação do celular) deixam de contar como novos.
+  if (partes.length) {
+    api('/notificacoes/lidas-por-pagina', { metodo: 'POST', corpo: { rota: '/' + partes.join('/') } })
+      .then((r) => r.marcadas && atualizarContadores())
+      .catch(() => {});
+  }
   try {
     if (raiz === 'painel') await telaPainel(c);
     else if (raiz === 'processos' && partes[1]) await telaProcesso(c, partes[1], new URLSearchParams(hash.split('?')[1] || '').get('aba') || undefined);
