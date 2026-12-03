@@ -619,6 +619,11 @@ async function rotear() {
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', rotear);
+// Clicar de novo no item do menu em que já se está reabre a tela do início (ex.: Processos volta para "Todos").
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('.nav a[href^="#/"]');
+  if (a && a.getAttribute('href') === location.hash) rotear();
+});
 
 // ───────────── componentes compartilhados ─────────────
 function htmlLembrete(l, { mostrarProcesso = true } = {}) {
@@ -830,7 +835,7 @@ async function verificarAgora(botao, depois) {
 }
 
 // ───────────── processos ─────────────
-let grupoProcessos = null; // última sub-aba escolhida em Processos
+let grupoProcessos = 'todos'; // sub-aba atual em Processos
 async function telaProcessos(c) {
   definirTopo('Processos', { acoes: `<a class="btn" href="#/sei" title="Todos os números SEI cadastrados"><span class="so-desktop">Processos SEI</span><span class="so-celular-inline">SEI</span></a><button class="btn primario" id="novo-processo">${icone('mais')}<span class="so-desktop">Novo processo</span></button>` });
   $('#novo-processo').onclick = () => formProcesso();
@@ -839,10 +844,9 @@ async function telaProcessos(c) {
   if (tipo) definirTopo(`Processos · ${tipo === 'sem' ? 'Sem tipo' : TIPOS_DEMANDA[tipo]}`, { acoes: $('#acoes-topo').innerHTML });
   $('#novo-processo').onclick = () => formProcesso(tipo && tipo !== 'sem' ? { tipo_demanda: tipo } : null);
   const contagem = await api(`/processos-grupos${tipo ? `?tipo=${tipo}` : ''}`);
-  if (['diario', 'monitorados', 'arquivados', 'todos'].includes(params.get('grupo'))) grupoProcessos = params.get('grupo');
-  // Filtros de liminar/cumprimento vindos do Painel mostram todos os processos.
-  if (params.get('cumprimento') || params.get('liminar')) grupoProcessos = 'todos';
-  if (!grupoProcessos) grupoProcessos = contagem.diario ? 'diario' : contagem.monitorados ? 'monitorados' : 'todos';
+  // Regra: ao abrir Processos (menu, tipo de demanda ou filtro) a sub-aba é sempre "Todos",
+  // salvo quando o link já pede um grupo (ex.: atalho do Painel para o acompanhamento diário).
+  grupoProcessos = ['diario', 'monitorados', 'arquivados', 'todos'].includes(params.get('grupo')) ? params.get('grupo') : 'todos';
   c.innerHTML = `
     <div class="subabas" role="tablist" aria-label="Grupos de processos">
       ${[['diario', '📅 <span class="so-desktop">Acompanhamento diário</span><span class="so-celular-inline">Diário</span>'], ['monitorados', 'Monitorados'], ['arquivados', 'Arquivados'], ['todos', 'Todos']]
