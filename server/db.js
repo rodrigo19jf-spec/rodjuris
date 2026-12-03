@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS processos (
   status TEXT NOT NULL DEFAULT 'ativo' CHECK (status IN ('ativo','suspenso','encerrado')),
   observacoes TEXT,
   sei TEXT,                                -- número do processo no SEI (ex.: SEI MG)
+  tipo_demanda TEXT,                       -- mandado_seguranca, acao_sindicato, acao_civil_publica, acao_popular, acao_comum
   acompanhamento_diario INTEGER NOT NULL DEFAULT 0, -- processos que pedem atenção diária (sempre monitorados)
   proximo_passo TEXT,                      -- o que fazer/observar a seguir
   proxima_consulta TEXT,                   -- AAAA-MM-DD: dia de consultar os autos (aviso às 8h)
@@ -311,6 +312,16 @@ const MIGRACOES = [
 CREATE INDEX IF NOT EXISTS ix_recursos_numero ON recursos(numero);
    ALTER TABLE andamentos ADD COLUMN IF NOT EXISTS recurso_id INTEGER;
    ALTER TABLE publicacoes ADD COLUMN IF NOT EXISTS recurso_id INTEGER;`,
+  // Tipo de demanda (classificação no menu). O preenchimento pela classe é feito no código.
+  `ALTER TABLE processos ADD COLUMN IF NOT EXISTS tipo_demanda TEXT;
+   ALTER TABLE processos ADD COLUMN IF NOT EXISTS classe TEXT;
+   UPDATE processos SET tipo_demanda = CASE
+       WHEN translate(lower(classe), 'áàãâéêíóôõúç', 'aaaaeeiooouc') LIKE '%mandado de seguranca%' THEN 'mandado_seguranca'
+       WHEN translate(lower(classe), 'áàãâéêíóôõúç', 'aaaaeeiooouc') LIKE '%acao civil publica%' THEN 'acao_civil_publica'
+       WHEN translate(lower(classe), 'áàãâéêíóôõúç', 'aaaaeeiooouc') LIKE '%acao popular%' THEN 'acao_popular'
+       WHEN translate(lower(classe), 'áàãâéêíóôõúç', 'aaaaeeiooouc') LIKE '%procedimento comum%' THEN 'acao_comum'
+     END
+   WHERE tipo_demanda IS NULL AND classe IS NOT NULL;`,
 ];
 
 /** Cria as tabelas (se preciso) e aplica as migrações pendentes. `exec` roda SQL sem parâmetros. */

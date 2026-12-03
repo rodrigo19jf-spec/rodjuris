@@ -75,6 +75,23 @@ function relativo(iso) {
 
 const TIPOS = { lembrete: 'Lembrete', prazo: 'Prazo', audiencia: 'Audiência', reuniao: 'Reunião', outro: 'Outro' };
 const STATUS = { ativo: 'Ativo', suspenso: 'Suspenso', encerrado: 'Encerrado' };
+const TIPOS_DEMANDA = {
+  mandado_seguranca: 'Mandado de Segurança',
+  acao_sindicato: 'Ação Sindicato',
+  acao_civil_publica: 'Ação Civil Pública',
+  acao_popular: 'Ação Popular',
+  acao_comum: 'Ação Comum',
+};
+/** Sugere o tipo de demanda pela classe processual (ex.: "Mandado de Segurança Cível"). */
+function inferirTipoDemanda(classe) {
+  const c = String(classe || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (c.includes('mandado de seguranca')) return 'mandado_seguranca';
+  if (c.includes('acao civil publica')) return 'acao_civil_publica';
+  if (c.includes('acao popular')) return 'acao_popular';
+  if (c.includes('procedimento comum')) return 'acao_comum';
+  return '';
+}
+const seloTipoDemanda = (p) => (p.tipo_demanda && TIPOS_DEMANDA[p.tipo_demanda] ? `<span class="badge tipo-demanda">${TIPOS_DEMANDA[p.tipo_demanda]}</span>` : '');
 const LIMINAR = {
   deferida: 'Liminar deferida',
   indeferida: 'Liminar indeferida',
@@ -469,7 +486,7 @@ function montarShell() {
     <div class="shell">
       <nav class="nav" aria-label="Menu principal">
         <div class="marca"><img src="/icons/icon.svg" alt=""><div><div class="marca-nome">RodJuris</div><div class="marca-sub">Gestão jurídica</div></div></div>
-        ${MENU.map(([href, ic, nome, curto]) => `<a href="${href}" data-rota="${ic}" title="${nome}"${ic === 'config' ? ' class="so-desktop-nav"' : ''}>${icone(ic)}<span class="rotulo-longo">${nome}</span><span class="rotulo-curto">${curto}</span>${ic === 'publicacoes' ? '<span class="contador" id="cont-pub" hidden></span>' : ''}</a>`).join('')}
+        ${MENU.map(([href, ic, nome, curto]) => `<a href="${href}" data-rota="${ic}" title="${nome}"${ic === 'config' ? ' class="so-desktop-nav"' : ''}>${icone(ic)}<span class="rotulo-longo">${nome}</span><span class="rotulo-curto">${curto}</span>${ic === 'publicacoes' ? '<span class="contador" id="cont-pub" hidden></span>' : ''}${ic === 'processos' ? '<span class="seta-sub" aria-hidden="true">▾</span>' : ''}</a>${ic === 'processos' ? '<div class="submenu" id="submenu-processos" hidden></div>' : ''}`).join('')}
       </nav>
       <div class="principal">
         <header class="topo">
@@ -543,13 +560,36 @@ function definirTopo(titulo, { voltar = false, acoes = '' } = {}) {
   $('#acoes-topo').innerHTML = acoes;
 }
 
+/** Menu lateral: ao entrar em Processos, abre a lista de tipos de demanda (com a quantidade de cada um). */
+async function atualizarSubmenuProcessos(raiz, tipoAtual) {
+  const sub = $('#submenu-processos');
+  if (!sub) return;
+  const aberto = raiz === 'processos' || raiz === 'sei';
+  sub.hidden = !aberto;
+  $('.nav a[data-rota="processos"]')?.classList.toggle('aberto', aberto);
+  if (!aberto) return;
+  try {
+    const t = await api('/processos-tipos');
+    const item = (valor, nome, n) =>
+      `<a href="#/processos${valor ? `?tipo=${valor}` : ''}" class="${tipoAtual === valor && raiz === 'processos' ? 'ativo' : ''}" data-tipo="${valor}"><span>${nome}</span><span class="cont">${n}</span></a>`;
+    sub.innerHTML = [
+      item('', 'Todos os tipos', t.todos),
+      ...Object.entries(TIPOS_DEMANDA).map(([k, nome]) => item(k, nome, t.por[k] || 0)),
+      t.sem ? item('sem', 'Sem tipo definido', t.sem) : '',
+    ].join('');
+  } catch {
+    /* offline */
+  }
+}
+
 // ───────────── roteador ─────────────
 async function rotear() {
   if (!$('#conteudo')) return;
   const hash = location.hash.replace(/^#/, '') || '/';
   const partes = hash.split('?')[0].split('/').filter(Boolean);
   const raiz = partes[0] || 'painel';
-  $$('.nav a').forEach((a) => a.classList.toggle('ativo', a.dataset.rota === (raiz === 'painel' ? 'painel' : raiz === 'sei' ? 'processos' : raiz)));
+  $$('.nav > a').forEach((a) => a.classList.toggle('ativo', a.dataset.rota === (raiz === 'painel' ? 'painel' : raiz === 'sei' ? 'processos' : raiz)));
+  atualizarSubmenuProcessos(raiz, raiz === 'processos' && !partes[1] ? new URLSearchParams(hash.split('?')[1] || '').get('tipo') || '' : null);
   const c = $('#conteudo');
   c.innerHTML = '<div class="carregando">Carregando…</div>';
   $('#painel-avisos').hidden = true;
@@ -795,7 +835,10 @@ async function telaProcessos(c) {
   definirTopo('Processos', { acoes: `<a class="btn" href="#/sei" title="Todos os números SEI cadastrados"><span class="so-desktop">Processos SEI</span><span class="so-celular-inline">SEI</span></a><button class="btn primario" id="novo-processo">${icone('mais')}<span class="so-desktop">Novo processo</span></button>` });
   $('#novo-processo').onclick = () => formProcesso();
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
-  const contagem = await api('/processos-grupos');
+  const tipo = TIPOS_DEMANDA[params.get('tipo')] || params.get('tipo') === 'sem' ? params.get('tipo') : '';
+  if (tipo) definirTopo(`Processos · ${tipo === 'sem' ? 'Sem tipo' : TIPOS_DEMANDA[tipo]}`, { acoes: $('#acoes-topo').innerHTML });
+  $('#novo-processo').onclick = () => formProcesso(tipo && tipo !== 'sem' ? { tipo_demanda: tipo } : null);
+  const contagem = await api(`/processos-grupos${tipo ? `?tipo=${tipo}` : ''}`);
   if (['diario', 'monitorados', 'arquivados', 'todos'].includes(params.get('grupo'))) grupoProcessos = params.get('grupo');
   // Filtros de liminar/cumprimento vindos do Painel mostram todos os processos.
   if (params.get('cumprimento') || params.get('liminar')) grupoProcessos = 'todos';
@@ -807,6 +850,11 @@ async function telaProcessos(c) {
     </div>
     <p class="small muted" id="ajuda-grupo" style="margin:-.25rem 0 .75rem"></p>
     <div class="filtros">
+      <select id="filtro-tipo" aria-label="Tipo de demanda" style="width:auto">
+        <option value="">Todos os tipos</option>
+        ${Object.entries(TIPOS_DEMANDA).map(([k, v]) => `<option value="${k}" ${tipo === k ? 'selected' : ''}>${v}</option>`).join('')}
+        <option value="sem" ${tipo === 'sem' ? 'selected' : ''}>Sem tipo definido</option>
+      </select>
       <input type="search" id="busca" placeholder="Buscar por número (também de recurso), SEI, cliente, título…" value="${esc(params.get('q') || '')}" aria-label="Buscar">
       <select id="filtro-status" aria-label="Situação" style="width:auto">
         <option value="">Todas as situações</option>
@@ -836,7 +884,7 @@ async function telaProcessos(c) {
       arquivados: 'Sem monitoramento nem acompanhamento diário. Ficam guardados para consulta.',
       todos: '',
     }[grupoProcessos];
-    const lista = await api(`/processos?${new URLSearchParams({ q, status, liminar, cumprimento, grupo })}`);
+    const lista = await api(`/processos?${new URLSearchParams({ q, status, liminar, cumprimento, grupo, tipo })}`);
     const alvo = $('#lista-processos');
     if (!lista.length) {
       const vazioGrupo = {
@@ -844,7 +892,7 @@ async function telaProcessos(c) {
         monitorados: 'Nenhum processo só monitorado.',
         arquivados: 'Nenhum processo arquivado.',
       }[grupoProcessos];
-      alvo.innerHTML = `<div class="card vazio" style="grid-column:1/-1">${q || status || liminar || cumprimento ? 'Nenhum processo encontrado.' : !contagem.todos ? 'Nenhum processo cadastrado ainda.<br><br><button class="btn primario" id="primeiro">Cadastrar meu primeiro processo</button>' : vazioGrupo || 'Nenhum processo encontrado.'}</div>`;
+      alvo.innerHTML = `<div class="card vazio" style="grid-column:1/-1">${q || status || liminar || cumprimento || tipo ? 'Nenhum processo encontrado.' : !contagem.todos ? 'Nenhum processo cadastrado ainda.<br><br><button class="btn primario" id="primeiro">Cadastrar meu primeiro processo</button>' : vazioGrupo || 'Nenhum processo encontrado.'}</div>`;
       $('#primeiro')?.addEventListener('click', () => formProcesso());
       return;
     }
@@ -865,6 +913,7 @@ async function telaProcessos(c) {
           ${seloLiminar(p.liminar)}
           ${seloCumprimento(p)}
           ${p.tribunal ? `<span class="badge">${esc(p.tribunal)}</span>` : ''}
+          ${seloTipoDemanda(p)}
           ${seloGrupo(p)}
           ${seloConsulta(p)}
           ${p.total_recursos ? `<span class="badge recurso">↪ ${p.total_recursos} recurso(s)</span>` : ''}
@@ -888,6 +937,7 @@ async function telaProcessos(c) {
   $('#filtro-status').onchange = carregar;
   $('#filtro-liminar').onchange = carregar;
   $('#filtro-cumprimento').onchange = carregar;
+  $('#filtro-tipo').onchange = (e) => (location.hash = `#/processos${e.target.value ? `?tipo=${e.target.value}` : ''}`);
   $$('.subaba[data-grupo]', c).forEach((b) =>
     b.addEventListener('click', () => {
       grupoProcessos = b.dataset.grupo;
@@ -927,6 +977,12 @@ function formProcesso(proc = null, aoSalvar, { focoCumprimento = false } = {}) {
         <div class="campo"><label for="f-classe">Classe</label><input id="f-classe" value="${esc(p.classe || '')}"></div>
         <div class="campo"><label for="f-status">Situação</label><select id="f-status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${(p.status || 'ativo') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
       </div>
+      <div class="campo"><label for="f-tipo-demanda">Tipo de demanda</label>
+        <select id="f-tipo-demanda">
+          <option value="">— Não definido —</option>
+          ${Object.entries(TIPOS_DEMANDA).map(([k, v]) => `<option value="${k}" ${p.tipo_demanda === k ? 'selected' : ''}>${v}</option>`).join('')}
+        </select>
+        <div class="ajuda">Separa os processos no menu “Processos”. Preenchido sozinho pela classe quando possível (Ação Sindicato você escolhe).</div></div>
       <div class="campo"><label for="f-liminar">Liminar</label>
         <select id="f-liminar">
           <option value="">— Não informado —</option>
@@ -1010,6 +1066,7 @@ function formProcesso(proc = null, aoSalvar, { focoCumprimento = false } = {}) {
           pre('#f-tribunal', d.tribunal);
           pre('#f-orgao', d.orgao);
           pre('#f-classe', d.classe);
+          if (!$('#f-tipo-demanda', m).value && inferirTipoDemanda(d.classe)) $('#f-tipo-demanda', m).value = inferirTipoDemanda(d.classe);
           pre('#f-assunto', d.assunto);
           ajuda.textContent = `Encontrado${d.fonte ? ` (${d.fonte})` : ''}: ${d.classe || ''} — ${d.orgao || ''}${d.movimentos[0] ? `. Último andamento: ${d.movimentos[0].nome} (${fmtData(d.movimentos[0].data)})` : ''}${d.migrado ? '. ⚠️ Processo migrado para o eproc.' : ''}`;
         } catch (err) {
@@ -1029,6 +1086,7 @@ function formProcesso(proc = null, aoSalvar, { focoCumprimento = false } = {}) {
           tribunal: $('#f-tribunal', m).value,
           orgao: $('#f-orgao', m).value,
           classe: $('#f-classe', m).value,
+          tipo_demanda: $('#f-tipo-demanda', m).value || inferirTipoDemanda($('#f-classe', m).value) || null,
           assunto: $('#f-assunto', m).value,
           status: $('#f-status', m).value,
           liminar: $('#f-liminar', m).value || null,
@@ -1080,6 +1138,7 @@ async function telaProcesso(c, id, abaInicial) {
             ${seloAudiencia(p)}
             ${seloLiminar(p.liminar)}
             ${seloCumprimento(p)}
+            ${seloTipoDemanda(p)}
             ${seloGrupo(p)}
             ${p.pje_situacao === 'ativo' ? '<span class="badge ok" title="Andamentos lidos direto da Consulta Pública do PJe do TJMG">Andamentos via PJe TJMG</span>' : ''}
             ${p.pje_situacao === 'migrado' ? '<span class="badge aviso" title="O processo saiu do PJe">Migrado para o eproc</span>' : ''}

@@ -571,3 +571,15 @@ a.item-clicavel:hover .seta { color: var(--primary); }
 .badge.recurso { background: #e3eefc; color: #1f4f8f; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .badge.recurso { background: #1f3352; color: #cfe0ff; } }
 .recursos-card .item-linha { align-items: flex-start; }
+
+/* tipo de demanda: sub-itens de Processos no menu lateral */
+.nav .seta-sub { margin-left: auto; font-size: .75rem; opacity: .7; transition: transform .15s; }
+.nav a.aberto .seta-sub { transform: rotate(180deg); }
+.submenu { display: flex; flex-direction: column; gap: 1px; margin: .1rem 0 .35rem 1.6rem; padding-left: .6rem; border-left: 1px solid rgba(255, 255, 255, .15); }
+.nav .submenu a { padding: .35rem .6rem; font-size: .85rem; font-weight: 400; display: flex; justify-content: space-between; gap: .5rem; border-radius: 8px; }
+.nav .submenu a::before { display: none; }
+.nav .submenu a.ativo { background: var(--nav-ativo); color: #fff; font-weight: 600; }
+.submenu .cont { font-size: .75rem; opacity: .75; }
+.badge.tipo-demanda { background: #f3ead6; color: #7a5a12; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .badge.tipo-demanda { background: #43381f; color: #f0dca8; } }
+@media (max-width: 760px) { .submenu, .nav .seta-sub { display: none !important; } }

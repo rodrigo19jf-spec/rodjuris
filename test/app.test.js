@@ -393,7 +393,7 @@ test('atualiza banco criado pela versão anterior (migração)', async () => {
   assert.equal(linhas[0].datajud_em, '2026-11-01T00:00:00.000Z', 'processo que já tinha andamentos não refaz a linha de base');
   assert.equal(linhas[1].datajud_em, null);
   assert.equal(linhas[1].datajud_pendente, 0);
-  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '15');
+  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '16');
   assert.equal(await novo.valor('SELECT COUNT(*)::int FROM fluxos'), 0, 'cria a tabela de fluxos');
   await novo.close();
   fs.rmSync(pasta, { recursive: true, force: true });
@@ -1408,4 +1408,38 @@ test('recursos vinculados: cadastro, validação, monitoramento junto com o proc
     if (antigo.u === undefined) delete process.env.EPROC_USUARIO; else process.env.EPROC_USUARIO = antigo.u;
     if (antigo.s === undefined) delete process.env.EPROC_SENHA; else process.env.EPROC_SENHA = antigo.s;
   }
+});
+
+test('tipo de demanda: validação, sugestão pela classe, filtro e contagem do menu', async () => {
+  const { inferirTipoDemanda } = await import('../server/tipos_demanda.js');
+  assert.equal(inferirTipoDemanda('MANDADO DE SEGURANÇA CÍVEL'), 'mandado_seguranca');
+  assert.equal(inferirTipoDemanda('Ação Civil Pública'), 'acao_civil_publica');
+  assert.equal(inferirTipoDemanda('Procedimento Comum Cível'), 'acao_comum');
+  assert.equal(inferirTipoDemanda('Execução Fiscal'), null);
+
+  const n1 = gerarCnj(5151511, '2026', '8', '13', '0024');
+  const n2 = gerarCnj(5151512, '2026', '8', '13', '0024');
+  const n3 = gerarCnj(5151513, '2026', '8', '13', '0024');
+  assert.equal((await req('/api/processos', { metodo: 'POST', corpo: { numero: n1, titulo: 'X', tipo_demanda: 'xyz', monitorar: false } })).status, 400);
+  const a = (await req('/api/processos', { metodo: 'POST', corpo: { numero: n1, titulo: 'Sindicato', tipo_demanda: 'acao_sindicato', monitorar: false } })).corpo;
+  assert.equal(a.tipo_demanda, 'acao_sindicato');
+  const b = (await req('/api/processos', { metodo: 'POST', corpo: { numero: n2, titulo: 'MS', classe: 'Mandado de Segurança Cível', monitorar: false } })).corpo;
+  assert.equal(b.tipo_demanda, 'mandado_seguranca', 'sugerido pela classe');
+  const c = (await req('/api/processos', { metodo: 'POST', corpo: { numero: n3, titulo: 'Sem tipo', monitorar: false } })).corpo;
+  assert.equal(c.tipo_demanda, null);
+
+  const ms = (await req('/api/processos?tipo=mandado_seguranca&grupo=todos')).corpo.map((p) => p.id);
+  assert.ok(ms.includes(b.id) && !ms.includes(a.id) && !ms.includes(c.id));
+  const sem = (await req('/api/processos?tipo=sem&grupo=todos')).corpo.map((p) => p.id);
+  assert.ok(sem.includes(c.id) && !sem.includes(b.id));
+
+  const t = (await req('/api/processos-tipos')).corpo;
+  assert.ok(t.por.acao_sindicato >= 1 && t.por.mandado_seguranca >= 1 && t.sem >= 1);
+  assert.equal(t.todos, Object.values(t.por).reduce((s, n) => s + n, 0) + t.sem);
+  const g = (await req('/api/processos-grupos?tipo=acao_sindicato')).corpo;
+  assert.equal(g.todos, t.por.acao_sindicato);
+
+  // Editar: muda e limpa o tipo.
+  assert.equal((await req(`/api/processos/${c.id}`, { metodo: 'PUT', corpo: { tipo_demanda: 'acao_popular' } })).corpo.tipo_demanda, 'acao_popular');
+  assert.equal((await req(`/api/processos/${c.id}`, { metodo: 'PUT', corpo: { tipo_demanda: 'banana' } })).status, 400);
 });

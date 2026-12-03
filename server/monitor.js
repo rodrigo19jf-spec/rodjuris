@@ -6,6 +6,7 @@ import { buscarProcessoEproc, eprocDisponivel, listarAvisosPendentesEproc } from
 import { textoClasse } from './classes_cnj.js';
 import { agendarCobrancas } from './cumprimento.js';
 import { agendarConsultasPendentes } from './consulta.js';
+import { preencherTipoDemanda } from './tipos_demanda.js';
 import { dataBrasilia, isoBrasilia, lerIntimacaoComPrazo, parteEhCliente, somarDiasCorridos, vencimentoDiasUteis } from './prazos.js';
 import { formatarDataHora, notificar } from './notificador.js';
 
@@ -191,6 +192,7 @@ async function preencherCadastro(db, processoId, dados, tabela = 'processos') {
     dados.assunto ?? null,
     processoId,
   );
+  if (tabela === 'processos') await preencherTipoDemanda(db, processoId);
 }
 
 /**

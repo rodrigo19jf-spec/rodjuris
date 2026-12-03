@@ -1,5 +1,6 @@
 import express from 'express';
 import { processosDiarios } from './resumo.js';
+import { TIPOS_DEMANDA, preencherTipoDemanda } from './tipos_demanda.js';
 import { calcularProximaConsulta, ehLembreteDeConsulta, processoDoLembrete, registrarConsulta, sincronizarConsulta } from './consulta.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -397,6 +398,10 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
     if (out.acompanhamento_diario === 1) out.monitorar = 1;
     else if (out.monitorar === 0) out.acompanhamento_diario = 0;
     if (!parcial || body.proximo_passo !== undefined) out.proximo_passo = texto(body.proximo_passo, 500);
+    if (!parcial || body.tipo_demanda !== undefined) {
+      if (body.tipo_demanda && !TIPOS_DEMANDA[body.tipo_demanda]) throw new Error('Tipo de demanda inválido.');
+      out.tipo_demanda = body.tipo_demanda || null;
+    }
     if (!parcial || body.proxima_consulta !== undefined) {
       const v = body.proxima_consulta ? String(body.proxima_consulta).slice(0, 10) : null;
       if (v && !dataValida(v)) throw new Error('Data da próxima consulta inválida.');
@@ -483,6 +488,12 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       } else if (req.query.liminar === 'sem_info') {
         where.push('p.liminar IS NULL');
       }
+      if (TIPOS_DEMANDA[req.query.tipo]) {
+        where.push('p.tipo_demanda = ?');
+        params.push(req.query.tipo);
+      } else if (req.query.tipo === 'sem') {
+        where.push('p.tipo_demanda IS NULL');
+      }
       if (req.query.grupo === 'diario') where.push('p.acompanhamento_diario = 1');
       else if (req.query.grupo === 'monitorados') where.push('p.monitorar = 1 AND p.acompanhamento_diario = 0');
       else if (req.query.grupo === 'arquivados') where.push('p.monitorar = 0 AND p.acompanhamento_diario = 0');
@@ -517,15 +528,32 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
     }),
   );
 
+  // Quantos processos há em cada tipo de demanda (menu lateral).
+  app.get(
+    '/api/processos-tipos',
+    a(async (req, res) => {
+      const linhas = await req.db.all('SELECT tipo_demanda, COUNT(*)::int AS total FROM processos GROUP BY tipo_demanda');
+      const por = Object.fromEntries(Object.keys(TIPOS_DEMANDA).map((k) => [k, 0]));
+      let sem = 0;
+      for (const l of linhas) {
+        if (l.tipo_demanda && por[l.tipo_demanda] !== undefined) por[l.tipo_demanda] = l.total;
+        else sem += l.total;
+      }
+      res.json({ tipos: TIPOS_DEMANDA, por, sem, todos: linhas.reduce((s, l) => s + l.total, 0) });
+    }),
+  );
+
   app.get(
     '/api/processos-grupos',
     a(async (req, res) => {
+      const filtroTipo = TIPOS_DEMANDA[req.query.tipo] ? 'WHERE tipo_demanda = ?' : req.query.tipo === 'sem' ? 'WHERE tipo_demanda IS NULL' : '';
       const r = await req.db.get(
         `SELECT COUNT(*) FILTER (WHERE acompanhamento_diario = 1)::int AS diario,
                 COUNT(*) FILTER (WHERE monitorar = 1 AND acompanhamento_diario = 0)::int AS monitorados,
                 COUNT(*) FILTER (WHERE monitorar = 0 AND acompanhamento_diario = 0)::int AS arquivados,
                 COUNT(*)::int AS todos
-         FROM processos`,
+         FROM processos ${filtroTipo}`,
+        ...(TIPOS_DEMANDA[req.query.tipo] ? [req.query.tipo] : []),
       );
       res.json(r);
     }),
@@ -613,6 +641,7 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       );
       await sincronizarCumprimento(req.db, novo.id);
       await prepararConsulta(req.db, novo.id);
+      if (req.body?.tipo_demanda === undefined) await preencherTipoDemanda(req.db, novo.id);
       res.status(201).json(await req.db.get('SELECT * FROM processos WHERE id = ?', novo.id));
       // Primeira verificação em segundo plano (cria a linha de base, sem avisos).
       if (novo.monitorar) emSegundoPlano(verificarProcesso(req.db, novo, { fetchFn }));
