@@ -399,7 +399,7 @@ test('atualiza banco criado pela versão anterior (migração)', async () => {
   assert.equal(linhas[0].datajud_em, '2026-11-01T00:00:00.000Z', 'processo que já tinha andamentos não refaz a linha de base');
   assert.equal(linhas[1].datajud_em, null);
   assert.equal(linhas[1].datajud_pendente, 0);
-  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '17');
+  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '18');
   assert.equal(await novo.valor('SELECT COUNT(*)::int FROM fluxos'), 0, 'cria a tabela de fluxos');
   await novo.close();
   fs.rmSync(pasta, { recursive: true, force: true });
@@ -1595,4 +1595,16 @@ END:VCALENDAR\r
   assert.equal(ev.find((e) => e.titulo.startsWith('Dentista')).local, 'Rua X, 10');
   assert.equal(normalizarLinkCalendario('webcal://p12-caldav.icloud.com/published/2/X'), 'https://p12-caldav.icloud.com/published/2/X');
   assert.throws(() => normalizarLinkCalendario('http://169.254.169.254/latest'));
+});
+
+test('cor do compromisso: padrão azul (vazio), escolhida no cadastro e mantida ao editar', async () => {
+  const quando = new Date(Date.now() + 3 * 86400000).toISOString();
+  const a = (await req('/api/lembretes', { metodo: 'POST', corpo: { titulo: 'Reunião Fhemig', data_hora: quando } })).corpo;
+  assert.equal(a.cor, null, 'sem escolha = padrão do app (azul)');
+  const b = (await req('/api/lembretes', { metodo: 'POST', corpo: { titulo: 'Médico', data_hora: quando, cor: '#16A085' } })).corpo;
+  assert.equal(b.cor, '#16a085');
+  const c = (await req('/api/lembretes', { metodo: 'POST', corpo: { titulo: 'X', data_hora: quando, cor: 'red; background:url(x)' } })).corpo;
+  assert.equal(c.cor, null, 'cor inválida é ignorada');
+  const b2 = (await req(`/api/lembretes/${b.id}`, { metodo: 'PUT', corpo: { titulo: 'Médico (retorno)' } })).corpo;
+  assert.equal(b2.cor, '#16a085', 'editar outro campo mantém a cor');
 });

@@ -994,6 +994,7 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       processo_id: processoId,
       concluido: body.concluido ? 1 : 0,
       sugerido: body.sugerido === true || body.sugerido === 1 ? 1 : 0,
+      cor: /^#[0-9a-f]{6}$/i.test(String(body.cor || '')) ? String(body.cor).toLowerCase() : null,
     };
   }
 
@@ -1393,7 +1394,7 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
 
   // ───────────── calendários do iPhone (link público .ics, somente leitura) ─────────────
   const calendarioPublico = (c) => ({ ...c, url: undefined, link: mascararLink(c.url) });
-  const corValida = (c) => (/^#[0-9a-f]{6}$/i.test(String(c || '')) ? c : '#8e44ad');
+  const corValida = (c) => (/^#[0-9a-f]{6}$/i.test(String(c || '')) ? c : '#16a085'); // padrão: verde (pessoal)
 
   app.get(
     '/api/calendarios',

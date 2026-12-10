@@ -124,7 +124,8 @@ CREATE TABLE IF NOT EXISTS lembretes (
   notificado_em TEXT,
   sugerido INTEGER NOT NULL DEFAULT 0,     -- 1 = criado automaticamente, aguardando sua confirmação
   origem TEXT,                             -- de onde veio a sugestão (evita duplicar)
-  criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL}
+  criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL},
+  cor TEXT                                 -- cor na Agenda (vazio = azul, padrão do app)
 );
 CREATE INDEX IF NOT EXISTS ix_lembretes_data ON lembretes(data_hora);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_lembretes_origem ON lembretes(origem);
@@ -182,7 +183,7 @@ CREATE TABLE IF NOT EXISTS calendarios_externos (
   id SERIAL PRIMARY KEY,
   nome TEXT NOT NULL,
   url TEXT NOT NULL,
-  cor TEXT NOT NULL DEFAULT '#8e44ad',
+  cor TEXT NOT NULL DEFAULT '#16a085',
   ativo INTEGER NOT NULL DEFAULT 1,
   ultima_sync TEXT,
   erro TEXT,
@@ -370,6 +371,9 @@ CREATE TABLE IF NOT EXISTS eventos_externos (
   local TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_eventos_externos_inicio ON eventos_externos (inicio);`,
+  // Cor dos compromissos (azul = trabalho, padrão) e calendários do iPhone em verde (pessoais).
+  `ALTER TABLE lembretes ADD COLUMN IF NOT EXISTS cor TEXT;
+   UPDATE calendarios_externos SET cor = '#16a085';`,
 ];
 
 /** Cria as tabelas (se preciso) e aplica as migrações pendentes. `exec` roda SQL sem parâmetros. */

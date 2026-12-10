@@ -73,6 +73,11 @@ function relativo(iso) {
   return diff >= 0 ? `em ${txt}` : `há ${txt}`;
 }
 
+// Cores da Agenda: azul = trabalho (padrão dos compromissos do app); verde = pessoal (calendários do iPhone).
+const COR_APP = '#2980b9';
+const COR_PESSOAL = '#16a085';
+const CORES = [['#2980b9', 'Azul'], ['#16a085', 'Verde'], ['#e67e22', 'Laranja'], ['#c0392b', 'Vermelho'], ['#8e44ad', 'Roxo'], ['#d35400', 'Abóbora'], ['#d63384', 'Rosa'], ['#b8860b', 'Dourado'], ['#7f8c8d', 'Cinza']];
+const corLembrete = (l) => l.cor || COR_APP;
 const TIPOS = { lembrete: 'Lembrete', prazo: 'Prazo', audiencia: 'Audiência', reuniao: 'Reunião', outro: 'Outro' };
 const STATUS = { ativo: 'Ativo', suspenso: 'Suspenso', encerrado: 'Encerrado' };
 const TIPOS_DEMANDA = {
@@ -629,7 +634,7 @@ document.addEventListener('click', (e) => {
 function htmlLembrete(l, { mostrarProcesso = true } = {}) {
   const atrasado = !l.concluido && new Date(l.data_hora) < new Date();
   return `
-    <div class="lembrete-item tipo tipo-${esc(l.tipo)} ${atrasado ? 'atrasado' : ''} ${l.concluido ? 'concluido' : ''}">
+    <div class="lembrete-item tipo tipo-${esc(l.tipo)} ${atrasado ? 'atrasado' : ''} ${l.concluido ? 'concluido' : ''}" style="border-left-color:${esc(corLembrete(l))}">
       <div class="item-linha">
         <input type="checkbox" class="concluir" data-id="${l.id}" ${l.concluido ? 'checked' : ''} aria-label="Concluído" style="width:20px;height:20px;min-height:0;margin-top:2px">
         <div class="corpo">
@@ -2061,6 +2066,10 @@ async function formLembrete(l = null, aoSalvar) {
         <div class="campo"><label for="l-data">Data *</label><input id="l-data" type="date" required value="${ymdLocal(quando)}"></div>
         <div class="campo"><label for="l-hora">Hora *</label><input id="l-hora" type="time" required value="${hmLocal(quando)}"></div>
       </div>
+      <div class="campo"><label for="l-cor">Cor na Agenda</label>
+        <div class="cores-escolha" role="radiogroup" aria-label="Cor na Agenda">
+          ${CORES.map(([c, n]) => `<label class="cor-op" title="${n}"><input type="radio" name="l-cor" value="${c}" ${(base.cor || COR_APP) === c ? 'checked' : ''}><span style="--cor:${c}"></span><small>${n}${c === COR_APP ? ' · trabalho' : c === COR_PESSOAL ? ' · pessoal' : ''}</small></label>`).join('')}
+        </div></div>
       <div class="campo"><label for="l-proc">Processo (opcional)</label>
         <select id="l-proc"><option value="">— Nenhum —</option>${processosCache.map((p) => `<option value="${p.id}" ${String(base.processo_id || '') === String(p.id) ? 'selected' : ''}>${esc((p.titulo || p.cliente || 'Processo') + ' · ' + formatarCnj(p.numero))}</option>`).join('')}</select></div>
       <div class="campo"><label for="l-desc">Descrição</label><textarea id="l-desc">${esc(base.descricao || '')}</textarea></div>
@@ -2091,6 +2100,7 @@ async function formLembrete(l = null, aoSalvar) {
           processo_id: $('#l-proc', m).value || null,
           descricao: $('#l-desc', m).value,
           sugerido: false, // salvar pelo formulário = data conferida
+          cor: $('input[name="l-cor"]:checked', m)?.value || COR_APP,
         };
         try {
           await api(editando ? `/lembretes/${base.id}` : '/lembretes', { metodo: editando ? 'PUT' : 'POST', corpo });
@@ -2165,7 +2175,7 @@ async function telaAgenda(c) {
     const exts = extPorDia[k] || [];
     const total = evs.length + exts.length;
     const chips = [
-      ...evs.map((e) => ({ k: e.data_hora, html: `<span class="evento-chip tipo-${esc(e.tipo)} ${e.concluido ? 'feito' : ''}">${fmtHora(e.data_hora)} ${esc(e.titulo)}</span>` })),
+      ...evs.map((e) => ({ k: e.data_hora, html: `<span class="evento-chip externo ${e.concluido ? 'feito' : ''}" style="--cor:${esc(corLembrete(e))}">${fmtHora(e.data_hora)} ${esc(e.titulo)}</span>` })),
       ...exts.map((e) => ({ k: e.dia_inteiro ? '' : e.inicio, html: `<span class="evento-chip externo" style="--cor:${esc(e.cor)}">${e.dia_inteiro ? '' : fmtHora(e.inicio) + ' '}${esc(e.titulo)}</span>` })),
     ].sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0));
     dias.push(`
@@ -2173,7 +2183,7 @@ async function telaAgenda(c) {
         <span class="num">${d.getDate()}</span>
         ${chips.slice(0, 3).map((x) => x.html).join('')}
         ${total > 3 ? `<span class="small muted">+${total - 3}</span>` : ''}
-        <span class="pontos">${evs.slice(0, 4).map((e) => `<span class="ponto tipo-${esc(e.tipo)}"></span>`).join('')}${exts.slice(0, Math.max(0, 4 - evs.length)).map((e) => `<span class="ponto externo" style="--cor:${esc(e.cor)}"></span>`).join('')}</span>
+        <span class="pontos">${evs.slice(0, 4).map((e) => `<span class="ponto externo" style="--cor:${esc(corLembrete(e))}"></span>`).join('')}${exts.slice(0, Math.max(0, 4 - evs.length)).map((e) => `<span class="ponto externo" style="--cor:${esc(e.cor)}"></span>`).join('')}</span>
       </button>`);
   }
   const doDia = porDia[diaSelecionado] || [];
@@ -2195,7 +2205,7 @@ async function telaAgenda(c) {
       ${['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((n) => `<div class="dia-semana">${n}</div>`).join('')}
       ${dias.join('')}
     </div>
-    <div class="legenda">${Object.entries(TIPOS).map(([k, v]) => `<span><span class="ponto tipo-${k}"></span>${v}</span>`).join('')}${[...new Map(externos.map((e) => [e.calendario, e.cor])).entries()].map(([nome, cor]) => `<span><span class="ponto externo" style="--cor:${esc(cor)}"></span>📱 ${esc(nome)}</span>`).join('')}</div>
+    <div class="legenda"><span><span class="ponto externo" style="--cor:${COR_APP}"></span>Trabalho (RodJuris)</span>${[...new Map(externos.map((e) => [e.calendario, e.cor])).entries()].map(([nome, cor]) => `<span><span class="ponto externo" style="--cor:${esc(cor)}"></span>📱 ${esc(nome)}</span>`).join('')}</div>
     <div class="secao-titulo"><h2>${dataSel.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}</h2>
       <button class="btn pequeno" id="add-dia">${icone('mais')} Adicionar neste dia</button></div>
     <div class="pilha" id="eventos-dia">${itensDia.length ? itensDia.map((i) => i.html).join('') : '<div class="card vazio">Nenhum compromisso neste dia.</div>'}</div>`;
@@ -2229,8 +2239,8 @@ function htmlEventoExterno(e) {
     </div>`;
 }
 
-const CORES_CAL = ['#8e44ad', '#e67e22', '#16a085', '#c0392b', '#2980b9', '#d35400', '#7f8c8d', '#d63384', '#b8860b'];
-const NOMES_CORES = ['Roxo', 'Laranja', 'Verde', 'Vermelho', 'Azul', 'Abóbora', 'Cinza', 'Rosa', 'Dourado'];
+const CORES_CAL = CORES.map(([c]) => c);
+const NOMES_CORES = CORES.map(([, n]) => n);
 
 /** Janela para adicionar/remover calendários do iPhone (link público do iCloud). */
 async function gerenciarCalendarios(aoMudar) {
@@ -2265,7 +2275,7 @@ async function gerenciarCalendarios(aoMudar) {
       <div class="campo"><label for="cal-link">Link do calendário</label><input id="cal-link" placeholder="webcal://p00-caldav.icloud.com/published/2/…" autocomplete="off" autocapitalize="off" spellcheck="false" required></div>
       <div class="campos-2">
         <div class="campo"><label for="cal-nome">Nome</label><input id="cal-nome" placeholder="Pessoal" maxlength="80"></div>
-        <div class="campo"><label for="cal-cor">Cor</label><select id="cal-cor">${CORES_CAL.map((c, i) => `<option value="${c}" ${i === cals.length % CORES_CAL.length ? 'selected' : ''} style="color:${c}">● ${NOMES_CORES[i]}</option>`).join('')}</select></div>
+        <div class="campo"><label for="cal-cor">Cor</label><select id="cal-cor">${CORES_CAL.map((c, i) => `<option value="${c}" ${c === COR_PESSOAL ? 'selected' : ''} style="color:${c}">● ${NOMES_CORES[i]}</option>`).join('')}</select></div>
       </div>
       <footer><button type="button" class="btn" data-fechar>Fechar</button><button class="btn primario">Adicionar calendário</button></footer>
     </form>`, {

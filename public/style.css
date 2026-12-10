@@ -591,3 +591,12 @@ a.item-clicavel:hover .seta { color: var(--primary); }
 .cal-linha { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
 .cal-linha .corpo { flex: 1 1 180px; min-width: 0; }
 .cal-botoes { display: flex; flex-wrap: wrap; gap: .5rem; margin-left: auto; }
+
+/* escolha de cor do compromisso */
+.cores-escolha { display: flex; flex-wrap: wrap; gap: .4rem; }
+.cor-op { display: inline-flex; align-items: center; gap: .35rem; padding: .3rem .55rem; border: 1px solid var(--border); border-radius: 999px; cursor: pointer; font-weight: 400; margin: 0; }
+.cor-op input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.cor-op span { width: 14px; height: 14px; border-radius: 50%; background: var(--cor); flex: none; }
+.cor-op small { font-size: .8rem; }
+.cor-op:has(input:checked) { border-color: var(--cor-borda, var(--primary)); box-shadow: 0 0 0 2px var(--primary) inset; font-weight: 600; }
+.cor-op:has(input:focus-visible) { outline: 2px solid var(--primary); outline-offset: 2px; }
