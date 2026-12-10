@@ -590,4 +590,4 @@ a.item-clicavel:hover .seta { color: var(--primary); }
 .lembrete-item.externo { border-left: 4px solid var(--cor, #8e44ad); background: color-mix(in srgb, var(--cor, #8e44ad) 6%, var(--surface)); }
 .cal-linha { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
 .cal-linha .corpo { flex: 1 1 180px; min-width: 0; }
-.cal-botoes { display: flex; gap: .5rem; margin-left: auto; }
+.cal-botoes { display: flex; flex-wrap: wrap; gap: .5rem; margin-left: auto; }

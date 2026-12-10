@@ -2229,7 +2229,8 @@ function htmlEventoExterno(e) {
     </div>`;
 }
 
-const CORES_CAL = ['#8e44ad', '#e67e22', '#16a085', '#c0392b', '#2980b9', '#d35400', '#7f8c8d'];
+const CORES_CAL = ['#8e44ad', '#e67e22', '#16a085', '#c0392b', '#2980b9', '#d35400', '#7f8c8d', '#d63384', '#b8860b'];
+const NOMES_CORES = ['Roxo', 'Laranja', 'Verde', 'Vermelho', 'Azul', 'Abóbora', 'Cinza', 'Rosa', 'Dourado'];
 
 /** Janela para adicionar/remover calendários do iPhone (link público do iCloud). */
 async function gerenciarCalendarios(aoMudar) {
@@ -2242,7 +2243,8 @@ async function gerenciarCalendarios(aoMudar) {
           <strong>${esc(c.nome)}</strong> ${c.ativo ? '' : '<span class="badge">oculto</span>'}
           <div class="small muted">${c.erro ? `<span class="badge erro">erro</span> ${esc(c.erro)}` : `${c.total_eventos} compromisso(s) · atualizado ${c.ultima_sync ? relativo(c.ultima_sync) : '—'}`}</div>
         </div>
-        <div class="cal-botoes"><button class="btn pequeno cal-ativo">${c.ativo ? 'Ocultar' : 'Mostrar'}</button>
+        <div class="cal-botoes"><select class="cal-cor-troca" aria-label="Cor do calendário ${esc(c.nome)}" style="width:auto;min-height:0;padding:.25rem .5rem;font-size:.85rem;color:${esc(c.cor)}">${CORES_CAL.map((cor, i) => `<option value="${cor}" ${cor === c.cor ? 'selected' : ''} style="color:${cor}">● ${NOMES_CORES[i]}</option>`).join('')}${CORES_CAL.includes(c.cor) ? '' : `<option value="${esc(c.cor)}" selected>● Atual</option>`}</select>
+        <button class="btn pequeno cal-ativo">${c.ativo ? 'Ocultar' : 'Mostrar'}</button>
         <button class="btn pequeno perigo cal-remover">Remover</button></div>
       </div>
     </li>`;
@@ -2263,7 +2265,7 @@ async function gerenciarCalendarios(aoMudar) {
       <div class="campo"><label for="cal-link">Link do calendário</label><input id="cal-link" placeholder="webcal://p00-caldav.icloud.com/published/2/…" autocomplete="off" autocapitalize="off" spellcheck="false" required></div>
       <div class="campos-2">
         <div class="campo"><label for="cal-nome">Nome</label><input id="cal-nome" placeholder="Pessoal" maxlength="80"></div>
-        <div class="campo"><label for="cal-cor">Cor</label><select id="cal-cor">${CORES_CAL.map((c, i) => `<option value="${c}" ${i === cals.length % CORES_CAL.length ? 'selected' : ''} style="color:${c}">● ${['Roxo', 'Laranja', 'Verde', 'Vermelho', 'Azul', 'Abóbora', 'Cinza'][i]}</option>`).join('')}</select></div>
+        <div class="campo"><label for="cal-cor">Cor</label><select id="cal-cor">${CORES_CAL.map((c, i) => `<option value="${c}" ${i === cals.length % CORES_CAL.length ? 'selected' : ''} style="color:${c}">● ${NOMES_CORES[i]}</option>`).join('')}</select></div>
       </div>
       <footer><button type="button" class="btn" data-fechar>Fechar</button><button class="btn primario">Adicionar calendário</button></footer>
     </form>`, {
@@ -2287,6 +2289,11 @@ async function gerenciarCalendarios(aoMudar) {
       $$('li[data-id]', m).forEach((li) => {
         const id = li.dataset.id;
         const c = cals.find((x) => String(x.id) === id);
+        $('.cal-cor-troca', li).onchange = async (e) => {
+          await api(`/calendarios/${id}`, { metodo: 'PUT', corpo: { cor: e.target.value } });
+          toast('Cor alterada.');
+          reabrir();
+        };
         $('.cal-ativo', li).onclick = async () => { await api(`/calendarios/${id}`, { metodo: 'PUT', corpo: { ativo: !c.ativo } }); reabrir(); };
         $('.cal-remover', li).onclick = async () => {
           fechar();
