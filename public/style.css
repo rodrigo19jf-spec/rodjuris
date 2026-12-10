@@ -600,3 +600,9 @@ a.item-clicavel:hover .seta { color: var(--primary); }
 .cor-op small { font-size: .8rem; }
 .cor-op:has(input:checked) { border-color: var(--cor-borda, var(--primary)); box-shadow: 0 0 0 2px var(--primary) inset; font-weight: 600; }
 .cor-op:has(input:focus-visible) { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+/* compromisso de vários dias: faixa contínua entre os dias */
+.evento-chip.faixa { position: relative; z-index: 1; }
+.evento-chip.faixa-inicio { margin-right: calc(-.3rem - 1px); border-radius: 4px 0 0 4px; }
+.evento-chip.faixa-meio { margin: 0 calc(-.3rem - 1px) 0 -.3rem; border-radius: 0; border-left: 0; padding-left: 7px; }
+.evento-chip.faixa-fim { margin-left: -.3rem; border-radius: 0 4px 4px 0; border-left: 0; padding-left: 7px; }

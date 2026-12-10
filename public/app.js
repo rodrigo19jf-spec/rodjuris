@@ -2172,7 +2172,7 @@ async function telaAgenda(c) {
     const total = evs.length + exts.length;
     const chips = [
       ...evs.map((e) => ({ k: e.data_hora, html: `<span class="evento-chip externo ${e.concluido ? 'feito' : ''}" style="--cor:${esc(corLembrete(e))}">${fmtHora(e.data_hora)} ${esc(e.titulo)}</span>` })),
-      ...exts.map((e) => ({ k: chaveOrdemExterno(e), html: `<span class="evento-chip externo" style="--cor:${esc(e.cor)}">${rotuloHoraExterno(e)}${esc(e.titulo)}</span>` })),
+      ...exts.map((e) => ({ k: chaveOrdemExterno(e), html: chipExterno(e, d.getDay() === 0) })),
     ].sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0));
     dias.push(`
       <button class="dia ${d.getMonth() !== mesAgenda.getMonth() ? 'fora' : ''} ${k === hoje ? 'hoje' : ''} ${k === diaSelecionado ? 'selecionado' : ''}" data-dia="${k}" aria-label="${d.toLocaleDateString('pt-BR', { dateStyle: 'full' })}${total ? `, ${total} compromisso(s)` : ''}">
@@ -2251,7 +2251,18 @@ function diasDoEvento(e) {
   }
   return out;
 }
-const chaveOrdemExterno = (e) => (e.dia_inteiro || e.parte === 'meio' || e.parte === 'fim' ? '' : e.inicio);
+// Os de vários dias ficam sempre no topo, na mesma ordem, para a faixa seguir alinhada de um dia para o outro.
+const chaveOrdemExterno = (e) =>
+  e.parte && e.parte !== 'unico' ? ` ${e.inicio}|${e.titulo}` : e.dia_inteiro ? ' ~' : e.inicio;
+/** Chip do compromisso do iPhone. Os de vários dias viram uma faixa contínua entre os quadrados dos dias. */
+function chipExterno(e, inicioDaSemana) {
+  const continua = e.parte && e.parte !== 'unico';
+  // título só no 1º dia e no começo de cada semana; nos demais, a faixa segue sem repetir o texto
+  const texto = !continua || e.parte === 'inicio' || inicioDaSemana
+    ? `${rotuloHoraExterno(e)}${esc(e.titulo)}`
+    : e.parte === 'fim' && !e.dia_inteiro ? `até ${fmtHora(e.fim)}` : '&nbsp;';
+  return `<span class="evento-chip externo ${continua ? `faixa faixa-${e.parte}` : ''}" style="--cor:${esc(e.cor)}" title="${esc(e.titulo)}">${texto}</span>`;
+}
 const rotuloHoraExterno = (e) =>
   e.dia_inteiro || e.parte === 'meio' ? '' : e.parte === 'fim' ? `até ${fmtHora(e.fim)} ` : `${fmtHora(e.inicio)} `;
 const fmtDiaMes = (d) => d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
