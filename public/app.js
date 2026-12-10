@@ -2158,12 +2158,8 @@ async function telaAgenda(c) {
   for (const e of eventos) (porDia[ymdLocal(new Date(e.data_hora))] ||= []).push(e);
   // Compromissos do iPhone: os de dia inteiro aparecem em cada dia do período.
   const extPorDia = {};
-  for (const e of externos) {
-    if (e.dia_inteiro) {
-      const [ya, ym, yd] = e.inicio.split('-').map(Number);
-      for (let d = new Date(ya, ym - 1, yd), n = 0; ymdLocal(d) < e.fim && n < 60; d.setDate(d.getDate() + 1), n++) (extPorDia[ymdLocal(d)] ||= []).push(e);
-    } else (extPorDia[ymdLocal(new Date(e.inicio))] ||= []).push(e);
-  }
+  // Os que duram vários dias (com ou sem horário) aparecem em cada dia, do primeiro ao último.
+  for (const e of externos) for (const [dia, parte] of diasDoEvento(e)) (extPorDia[dia] ||= []).push({ ...e, parte });
   const hoje = ymdLocal(new Date());
 
   const dias = [];
@@ -2176,7 +2172,7 @@ async function telaAgenda(c) {
     const total = evs.length + exts.length;
     const chips = [
       ...evs.map((e) => ({ k: e.data_hora, html: `<span class="evento-chip externo ${e.concluido ? 'feito' : ''}" style="--cor:${esc(corLembrete(e))}">${fmtHora(e.data_hora)} ${esc(e.titulo)}</span>` })),
-      ...exts.map((e) => ({ k: e.dia_inteiro ? '' : e.inicio, html: `<span class="evento-chip externo" style="--cor:${esc(e.cor)}">${e.dia_inteiro ? '' : fmtHora(e.inicio) + ' '}${esc(e.titulo)}</span>` })),
+      ...exts.map((e) => ({ k: chaveOrdemExterno(e), html: `<span class="evento-chip externo" style="--cor:${esc(e.cor)}">${rotuloHoraExterno(e)}${esc(e.titulo)}</span>` })),
     ].sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0));
     dias.push(`
       <button class="dia ${d.getMonth() !== mesAgenda.getMonth() ? 'fora' : ''} ${k === hoje ? 'hoje' : ''} ${k === diaSelecionado ? 'selecionado' : ''}" data-dia="${k}" aria-label="${d.toLocaleDateString('pt-BR', { dateStyle: 'full' })}${total ? `, ${total} compromisso(s)` : ''}">
@@ -2189,7 +2185,7 @@ async function telaAgenda(c) {
   const doDia = porDia[diaSelecionado] || [];
   const itensDia = [
     ...doDia.map((l) => ({ chave: l.data_hora, html: htmlLembrete(l) })),
-    ...(extPorDia[diaSelecionado] || []).map((e) => ({ chave: e.dia_inteiro ? '' : e.inicio, html: htmlEventoExterno(e) })),
+    ...(extPorDia[diaSelecionado] || []).map((e) => ({ chave: chaveOrdemExterno(e), html: htmlEventoExterno(e) })),
   ].sort((x, y) => (x.chave < y.chave ? -1 : x.chave > y.chave ? 1 : 0));
   const [a, m, d] = diaSelecionado.split('-').map(Number);
   const dataSel = new Date(a, m - 1, d);
@@ -2227,8 +2223,50 @@ async function telaAgenda(c) {
 }
 
 /** Compromisso vindo do calendário do iPhone (somente leitura). */
+/**
+ * Dias (AAAA-MM-DD, horário local) em que um compromisso do iPhone aparece, com a parte de cada dia:
+ * 'unico' (cabe num dia), 'inicio', 'meio' ou 'fim'. Dia inteiro: o fim é exclusivo.
+ */
+function diasDoEvento(e) {
+  let ini, ultimo;
+  if (e.dia_inteiro) {
+    const [a, m, d] = e.inicio.split('-').map(Number);
+    const [fa, fm, fd] = e.fim.split('-').map(Number);
+    ini = new Date(a, m - 1, d);
+    ultimo = new Date(fa, fm - 1, fd - 1);
+  } else {
+    ini = new Date(e.inicio);
+    ultimo = new Date(e.fim);
+    // termina à meia-noite → o último dia é o anterior
+    if (ultimo > ini && ultimo.getHours() === 0 && ultimo.getMinutes() === 0) ultimo = new Date(ultimo.getTime() - 60000);
+  }
+  const primeiroDia = ymdLocal(ini);
+  const ultimoDia = ymdLocal(ultimo < ini ? ini : ultimo);
+  if (primeiroDia === ultimoDia) return [[primeiroDia, 'unico']];
+  const out = [];
+  for (let d = new Date(ini.getFullYear(), ini.getMonth(), ini.getDate()), n = 0; n < 120; d.setDate(d.getDate() + 1), n++) {
+    const k = ymdLocal(d);
+    out.push([k, k === primeiroDia ? 'inicio' : k === ultimoDia ? 'fim' : 'meio']);
+    if (k === ultimoDia) break;
+  }
+  return out;
+}
+const chaveOrdemExterno = (e) => (e.dia_inteiro || e.parte === 'meio' || e.parte === 'fim' ? '' : e.inicio);
+const rotuloHoraExterno = (e) =>
+  e.dia_inteiro || e.parte === 'meio' ? '' : e.parte === 'fim' ? `até ${fmtHora(e.fim)} ` : `${fmtHora(e.inicio)} `;
+const fmtDiaMes = (d) => d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+
 function htmlEventoExterno(e) {
-  const quando = e.dia_inteiro ? 'Dia inteiro' : `${fmtHora(e.inicio)}${e.fim !== e.inicio ? `–${fmtHora(e.fim)}` : ''}`;
+  let quando;
+  if (e.dia_inteiro) {
+    const [a, m, d] = e.inicio.split('-').map(Number);
+    const [fa, fm, fd] = e.fim.split('-').map(Number);
+    const ini = new Date(a, m - 1, d);
+    const ult = new Date(fa, fm - 1, fd - 1);
+    quando = ymdLocal(ult) > ymdLocal(ini) ? `Dia inteiro · ${fmtDiaMes(ini)} a ${fmtDiaMes(ult)}` : 'Dia inteiro';
+  } else if (e.parte && e.parte !== 'unico') {
+    quando = `${fmtDiaMes(new Date(e.inicio))} ${fmtHora(e.inicio)} → ${fmtDiaMes(new Date(e.fim))} ${fmtHora(e.fim)}`;
+  } else quando = `${fmtHora(e.inicio)}${e.fim !== e.inicio ? `–${fmtHora(e.fim)}` : ''}`;
   return `
     <div class="lembrete-item externo" style="--cor:${esc(e.cor)}">
       <div class="corpo">
