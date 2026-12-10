@@ -7,6 +7,7 @@ import { textoClasse } from './classes_cnj.js';
 import { agendarCobrancas } from './cumprimento.js';
 import { agendarConsultasPendentes } from './consulta.js';
 import { preencherTipoDemanda } from './tipos_demanda.js';
+import { sincronizarCalendarios } from './calendario_ics.js';
 import { dataBrasilia, isoBrasilia, lerIntimacaoComPrazo, parteEhCliente, somarDiasCorridos, vencimentoDiasUteis } from './prazos.js';
 import { formatarDataHora, notificar } from './notificador.js';
 
@@ -632,12 +633,19 @@ export async function executarCiclo(db, { fetchFn = fetch, prazoMs = Infinity, p
     console.warn('[eproc avisos]', e.message);
     avisosEproc = { novos: 0, erro: e.message };
   }
+  let calendarios = { calendarios: 0 };
+  try {
+    calendarios = await sincronizarCalendarios(db, { fetchFn }); // agenda do iPhone (só os desatualizados)
+  } catch (e) {
+    console.warn('[calendários]', e.message);
+  }
   const retentativa = monitor.emAndamento ? { processos: 0, andamentos: 0 } : await retentarDataJud(db, { fetchFn, prazoMs, inicio });
   await setConfig(db, 'ultimo_ciclo', agoraIso());
   return {
     lembretes,
     ...monitor,
     avisosEproc: avisosEproc.novos,
+    calendarios: calendarios.calendarios,
     datajudRetentativas: retentativa.processos,
     andamentos: (monitor.andamentos || 0) + retentativa.andamentos,
   };

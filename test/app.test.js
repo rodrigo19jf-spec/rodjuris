@@ -37,8 +37,14 @@ async function fetchFalso(url, init = {}) {
     const src = datajud[numero];
     return resp({ hits: { hits: src ? [{ _source: src }] : [] } });
   }
+  if (u.host.endsWith('icloud.com')) {
+    const corpo = icsFalso[u.pathname];
+    if (!corpo) return { ok: false, status: 404, text: async () => 'not found' };
+    return { ok: true, status: 200, text: async () => corpo };
+  }
   throw new Error(`URL inesperada: ${url}`);
 }
+const icsFalso = {};
 
 const pub = (id, numero, texto, data = '2026-11-20') => ({
   id,
@@ -393,7 +399,7 @@ test('atualiza banco criado pela versão anterior (migração)', async () => {
   assert.equal(linhas[0].datajud_em, '2026-11-01T00:00:00.000Z', 'processo que já tinha andamentos não refaz a linha de base');
   assert.equal(linhas[1].datajud_em, null);
   assert.equal(linhas[1].datajud_pendente, 0);
-  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '16');
+  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '17');
   assert.equal(await novo.valor('SELECT COUNT(*)::int FROM fluxos'), 0, 'cria a tabela de fluxos');
   await novo.close();
   fs.rmSync(pasta, { recursive: true, force: true });
@@ -1442,4 +1448,151 @@ test('tipo de demanda: validação, sugestão pela classe, filtro e contagem do 
   // Editar: muda e limpa o tipo.
   assert.equal((await req(`/api/processos/${c.id}`, { metodo: 'PUT', corpo: { tipo_demanda: 'acao_popular' } })).corpo.tipo_demanda, 'acao_popular');
   assert.equal((await req(`/api/processos/${c.id}`, { metodo: 'PUT', corpo: { tipo_demanda: 'banana' } })).status, 400);
+});
+
+test('calendários do iPhone: link público .ics, repetições, período e remoção', async () => {
+  const hoje = new Date();
+  const d = (dias, h) => {
+    const x = new Date(hoje.getTime() + dias * 86400000);
+    return `${x.getUTCFullYear()}${String(x.getUTCMonth() + 1).padStart(2, '0')}${String(x.getUTCDate()).padStart(2, '0')}${h == null ? '' : `T${String(h).padStart(2, '0')}0000`}`;
+  };
+  icsFalso['/published/2/abcXYZ123'] = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:u1', `DTSTART;TZID=America/Sao_Paulo:${d(2, 9)}`, `DTEND;TZID=America/Sao_Paulo:${d(2, 10)}`, 'SUMMARY:Dentista\\, Dr. Paulo', 'LOCATION:Rua X', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:u2', `DTSTART;TZID=America/Sao_Paulo:${d(1, 19)}`, 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Academia', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:u3', `DTSTART;VALUE=DATE:${d(5)}`, `DTEND;VALUE=DATE:${d(7)}`, 'SUMMARY:Viagem', 'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  // Validação do link.
+  assert.equal((await req('/api/calendarios', { metodo: 'POST', corpo: { link: 'https://exemplo.com/cal.ics' } })).status, 400);
+  assert.equal((await req('/api/calendarios', { metodo: 'POST', corpo: { link: 'webcal://p01-caldav.icloud.com/published/2/naoexiste' } })).status, 400);
+  assert.equal(await db.valor('SELECT COUNT(*)::int FROM calendarios_externos'), 0, 'link que falha não fica salvo');
+
+  const r = await req('/api/calendarios', { metodo: 'POST', corpo: { link: 'webcal://p01-caldav.icloud.com/published/2/abcXYZ123', nome: 'Pessoal', cor: '#e67e22' } });
+  assert.equal(r.status, 201);
+  assert.equal(r.corpo.total_eventos, 5, '1 + 3 repetições + 1 de dia inteiro');
+  assert.equal(r.corpo.url, undefined, 'o link completo não volta para a tela');
+  assert.match(r.corpo.link, /icloud\.com\/…/);
+  assert.equal((await req('/api/calendarios', { metodo: 'POST', corpo: { link: 'https://p01-caldav.icloud.com/published/2/abcXYZ123' } })).status, 409);
+
+  const de = new Date(hoje.getTime() - 86400000).toISOString();
+  const ate = new Date(hoje.getTime() + 10 * 86400000).toISOString();
+  let evs = (await req(`/api/eventos-externos?de=${de}&ate=${ate}`)).corpo;
+  assert.equal(evs.length, 5);
+  const dentista = evs.find((e) => e.titulo === 'Dentista, Dr. Paulo');
+  assert.equal(new Date(dentista.inicio).getUTCHours(), 12, '9h em Brasília = 12h UTC');
+  assert.equal(dentista.calendario, 'Pessoal');
+  assert.equal(dentista.cor, '#e67e22');
+  assert.equal(evs.filter((e) => e.titulo === 'Academia').length, 3);
+  const viagem = evs.find((e) => e.titulo === 'Viagem');
+  assert.equal(viagem.dia_inteiro, 1);
+  assert.equal(viagem.inicio, `${d(5).slice(0, 4)}-${d(5).slice(4, 6)}-${d(5).slice(6, 8)}`);
+
+  // Período curto: só o que cai nele.
+  evs = (await req(`/api/eventos-externos?de=${de}&ate=${new Date(hoje.getTime() + 1.5 * 86400000).toISOString()}`)).corpo;
+  assert.ok(evs.every((e) => e.titulo === 'Academia'));
+
+  // Mudança no iPhone + atualizar agora.
+  icsFalso['/published/2/abcXYZ123'] = icsFalso['/published/2/abcXYZ123'].replace('SUMMARY:Viagem', 'SUMMARY:Viagem BH');
+  await req('/api/calendarios/sincronizar', { metodo: 'POST' });
+  evs = (await req(`/api/eventos-externos?de=${de}&ate=${ate}`)).corpo;
+  assert.ok(evs.some((e) => e.titulo === 'Viagem BH'));
+
+  // Ocultar e remover.
+  await req(`/api/calendarios/${r.corpo.id}`, { metodo: 'PUT', corpo: { ativo: false } });
+  assert.equal((await req(`/api/eventos-externos?de=${de}&ate=${ate}`)).corpo.length, 0);
+  assert.equal((await req(`/api/calendarios/${r.corpo.id}`, { metodo: 'DELETE' })).status, 200);
+  assert.equal(await db.valor('SELECT COUNT(*)::int FROM eventos_externos'), 0);
+});
+
+
+test('calendário .ics: exceções, ocorrência remarcada, última sexta do mês, aniversário e cancelados', async () => {
+  const { lerEventosIcs, expandirEventos, normalizarLinkCalendario } = await import('../server/calendario_ics.js');
+  const ics = `BEGIN:VCALENDAR\r
+VERSION:2.0\r
+X-WR-CALNAME:Pessoal\r
+BEGIN:VTIMEZONE\r
+TZID:America/Sao_Paulo\r
+BEGIN:STANDARD\r
+DTSTART:19700101T000000\r
+TZOFFSETFROM:-0300\r
+TZOFFSETTO:-0300\r
+END:STANDARD\r
+END:VTIMEZONE\r
+BEGIN:VEVENT\r
+UID:a1\r
+DTSTART;TZID=America/Sao_Paulo:20261215T090000\r
+DTEND;TZID=America/Sao_Paulo:20261215T100000\r
+SUMMARY:Dentista\\, Dr. Paulo\r
+LOCATION:Rua X\\, 10\r
+BEGIN:VALARM\r
+TRIGGER:-PT15M\r
+SUMMARY:alarme\r
+END:VALARM\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:a2\r
+DTSTART;TZID=America/Sao_Paulo:20261201T190000\r
+DURATION:PT1H\r
+RRULE:FREQ=WEEKLY;BYDAY=TU,TH;COUNT=6\r
+EXDATE;TZID=America/Sao_Paulo:20261203T190000\r
+SUMMARY:Academia\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:a2\r
+RECURRENCE-ID;TZID=America/Sao_Paulo:20261208T190000\r
+DTSTART;TZID=America/Sao_Paulo:20261208T200000\r
+DTEND;TZID=America/Sao_Paulo:20261208T210000\r
+SUMMARY:Academia (remarcada)\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:a3\r
+DTSTART;VALUE=DATE:19800320\r
+DTEND;VALUE=DATE:19800321\r
+RRULE:FREQ=YEARLY\r
+SUMMARY:Aniversário Maria\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:a4\r
+DTSTART;VALUE=DATE:20261224\r
+DTEND;VALUE=DATE:20261227\r
+SUMMARY:Viagem Natal\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:a5\r
+DTSTART:20261210T120000Z\r
+DTEND:20261210T130000Z\r
+RRULE:FREQ=MONTHLY;BYDAY=-1FR;UNTIL=20270301T000000Z\r
+SUMMARY:Reunião condomínio\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+UID:a6\r
+DTSTART;TZID=America/New_York:20260710T100000\r
+DTEND;TZID=America/New_York:20260710T110000\r
+STATUS:CANCELLED\r
+SUMMARY:Cancelado\r
+END:VEVENT\r
+END:VCALENDAR\r
+`;
+
+  const ev = expandirEventos(lerEventosIcs(ics), { agora: new Date('2026-12-10T12:00:00Z') });
+  const lista = ev.map((e) => `${e.inicio} ${e.titulo}`);
+  assert.deepEqual(lista, [
+    '2026-12-01T22:00:00.000Z Academia',
+    '2026-12-08T23:00:00.000Z Academia (remarcada)',
+    '2026-12-10T22:00:00.000Z Academia',
+    '2026-12-15T12:00:00.000Z Dentista, Dr. Paulo',
+    '2026-12-15T22:00:00.000Z Academia',
+    '2026-12-17T22:00:00.000Z Academia',
+    '2026-12-24 Viagem Natal',
+    '2026-12-25T12:00:00.000Z Reunião condomínio',
+    '2027-01-29T12:00:00.000Z Reunião condomínio',
+    '2027-02-26T12:00:00.000Z Reunião condomínio',
+    '2027-03-20 Aniversário Maria',
+  ]);
+  assert.equal(ev.find((e) => e.titulo === 'Viagem Natal').fim, '2026-12-27');
+  assert.equal(ev.find((e) => e.titulo.startsWith('Dentista')).local, 'Rua X, 10');
+  assert.equal(normalizarLinkCalendario('webcal://p12-caldav.icloud.com/published/2/X'), 'https://p12-caldav.icloud.com/published/2/X');
+  assert.throws(() => normalizarLinkCalendario('http://169.254.169.254/latest'));
 });

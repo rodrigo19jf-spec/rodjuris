@@ -2132,7 +2132,7 @@ async function telaLembretes(c) {
 let mesAgenda = null;
 let diaSelecionado = null;
 async function telaAgenda(c) {
-  definirTopo('Agenda', { acoes: `<button class="btn primario" id="novo-ag">${icone('mais')}<span class="so-desktop">Novo compromisso</span></button>` });
+  definirTopo('Agenda', { acoes: `<button class="btn" id="cal-iphone" title="Calendários do iPhone">📱<span class="so-desktop">&nbsp;iPhone</span></button><button class="btn primario" id="novo-ag">${icone('mais')}<span class="so-desktop">Novo compromisso</span></button>` });
   if (!mesAgenda) {
     const h = new Date();
     mesAgenda = new Date(h.getFullYear(), h.getMonth(), 1);
@@ -2142,9 +2142,18 @@ async function telaAgenda(c) {
   inicio.setDate(1 - inicio.getDay());
   const fim = new Date(inicio);
   fim.setDate(fim.getDate() + 42);
-  const eventos = await api(`/lembretes?${new URLSearchParams({ de: inicio.toISOString(), ate: fim.toISOString() })}`);
+  const periodo = new URLSearchParams({ de: inicio.toISOString(), ate: fim.toISOString() });
+  const [eventos, externos] = await Promise.all([api(`/lembretes?${periodo}`), api(`/eventos-externos?${periodo}`).catch(() => [])]);
   const porDia = {};
   for (const e of eventos) (porDia[ymdLocal(new Date(e.data_hora))] ||= []).push(e);
+  // Compromissos do iPhone: os de dia inteiro aparecem em cada dia do período.
+  const extPorDia = {};
+  for (const e of externos) {
+    if (e.dia_inteiro) {
+      const [ya, ym, yd] = e.inicio.split('-').map(Number);
+      for (let d = new Date(ya, ym - 1, yd), n = 0; ymdLocal(d) < e.fim && n < 60; d.setDate(d.getDate() + 1), n++) (extPorDia[ymdLocal(d)] ||= []).push(e);
+    } else (extPorDia[ymdLocal(new Date(e.inicio))] ||= []).push(e);
+  }
   const hoje = ymdLocal(new Date());
 
   const dias = [];
@@ -2153,15 +2162,25 @@ async function telaAgenda(c) {
     d.setDate(inicio.getDate() + i);
     const k = ymdLocal(d);
     const evs = porDia[k] || [];
+    const exts = extPorDia[k] || [];
+    const total = evs.length + exts.length;
+    const chips = [
+      ...evs.map((e) => ({ k: e.data_hora, html: `<span class="evento-chip tipo-${esc(e.tipo)} ${e.concluido ? 'feito' : ''}">${fmtHora(e.data_hora)} ${esc(e.titulo)}</span>` })),
+      ...exts.map((e) => ({ k: e.dia_inteiro ? '' : e.inicio, html: `<span class="evento-chip externo" style="--cor:${esc(e.cor)}">${e.dia_inteiro ? '' : fmtHora(e.inicio) + ' '}${esc(e.titulo)}</span>` })),
+    ].sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0));
     dias.push(`
-      <button class="dia ${d.getMonth() !== mesAgenda.getMonth() ? 'fora' : ''} ${k === hoje ? 'hoje' : ''} ${k === diaSelecionado ? 'selecionado' : ''}" data-dia="${k}" aria-label="${d.toLocaleDateString('pt-BR', { dateStyle: 'full' })}${evs.length ? `, ${evs.length} compromisso(s)` : ''}">
+      <button class="dia ${d.getMonth() !== mesAgenda.getMonth() ? 'fora' : ''} ${k === hoje ? 'hoje' : ''} ${k === diaSelecionado ? 'selecionado' : ''}" data-dia="${k}" aria-label="${d.toLocaleDateString('pt-BR', { dateStyle: 'full' })}${total ? `, ${total} compromisso(s)` : ''}">
         <span class="num">${d.getDate()}</span>
-        ${evs.slice(0, 3).map((e) => `<span class="evento-chip tipo-${esc(e.tipo)} ${e.concluido ? 'feito' : ''}">${fmtHora(e.data_hora)} ${esc(e.titulo)}</span>`).join('')}
-        ${evs.length > 3 ? `<span class="small muted">+${evs.length - 3}</span>` : ''}
-        <span class="pontos">${evs.slice(0, 4).map((e) => `<span class="ponto tipo-${esc(e.tipo)}"></span>`).join('')}</span>
+        ${chips.slice(0, 3).map((x) => x.html).join('')}
+        ${total > 3 ? `<span class="small muted">+${total - 3}</span>` : ''}
+        <span class="pontos">${evs.slice(0, 4).map((e) => `<span class="ponto tipo-${esc(e.tipo)}"></span>`).join('')}${exts.slice(0, Math.max(0, 4 - evs.length)).map((e) => `<span class="ponto externo" style="--cor:${esc(e.cor)}"></span>`).join('')}</span>
       </button>`);
   }
   const doDia = porDia[diaSelecionado] || [];
+  const itensDia = [
+    ...doDia.map((l) => ({ chave: l.data_hora, html: htmlLembrete(l) })),
+    ...(extPorDia[diaSelecionado] || []).map((e) => ({ chave: e.dia_inteiro ? '' : e.inicio, html: htmlEventoExterno(e) })),
+  ].sort((x, y) => (x.chave < y.chave ? -1 : x.chave > y.chave ? 1 : 0));
   const [a, m, d] = diaSelecionado.split('-').map(Number);
   const dataSel = new Date(a, m - 1, d);
 
@@ -2176,10 +2195,10 @@ async function telaAgenda(c) {
       ${['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((n) => `<div class="dia-semana">${n}</div>`).join('')}
       ${dias.join('')}
     </div>
-    <div class="legenda">${Object.entries(TIPOS).map(([k, v]) => `<span><span class="ponto tipo-${k}"></span>${v}</span>`).join('')}</div>
+    <div class="legenda">${Object.entries(TIPOS).map(([k, v]) => `<span><span class="ponto tipo-${k}"></span>${v}</span>`).join('')}${[...new Map(externos.map((e) => [e.calendario, e.cor])).entries()].map(([nome, cor]) => `<span><span class="ponto externo" style="--cor:${esc(cor)}"></span>📱 ${esc(nome)}</span>`).join('')}</div>
     <div class="secao-titulo"><h2>${dataSel.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}</h2>
       <button class="btn pequeno" id="add-dia">${icone('mais')} Adicionar neste dia</button></div>
-    <div class="pilha" id="eventos-dia">${doDia.length ? doDia.map((l) => htmlLembrete(l)).join('') : '<div class="card vazio">Nenhum compromisso neste dia.</div>'}</div>`;
+    <div class="pilha" id="eventos-dia">${itensDia.length ? itensDia.map((i) => i.html).join('') : '<div class="card vazio">Nenhum compromisso neste dia.</div>'}</div>`;
 
   const recarregar = () => telaAgenda(c);
   $('#mes-ant').onclick = () => { mesAgenda.setMonth(mesAgenda.getMonth() - 1); recarregar(); };
@@ -2193,7 +2212,101 @@ async function telaAgenda(c) {
   }));
   $('#add-dia').onclick = () => formLembrete({ data_inicial: diaSelecionado }, recarregar);
   $('#novo-ag').onclick = () => formLembrete({ data_inicial: diaSelecionado }, recarregar);
+  $('#cal-iphone').onclick = () => gerenciarCalendarios(recarregar);
   ligarLembretes($('#eventos-dia'), doDia, recarregar);
+}
+
+/** Compromisso vindo do calendário do iPhone (somente leitura). */
+function htmlEventoExterno(e) {
+  const quando = e.dia_inteiro ? 'Dia inteiro' : `${fmtHora(e.inicio)}${e.fim !== e.inicio ? `–${fmtHora(e.fim)}` : ''}`;
+  return `
+    <div class="lembrete-item externo" style="--cor:${esc(e.cor)}">
+      <div class="corpo">
+        <div class="titulo">${esc(e.titulo)}</div>
+        <div class="small quando">📱 ${esc(e.calendario)} · ${quando}</div>
+        ${e.local ? `<div class="small muted">${esc(e.local)}</div>` : ''}
+      </div>
+    </div>`;
+}
+
+const CORES_CAL = ['#8e44ad', '#e67e22', '#16a085', '#c0392b', '#2980b9', '#d35400', '#7f8c8d'];
+
+/** Janela para adicionar/remover calendários do iPhone (link público do iCloud). */
+async function gerenciarCalendarios(aoMudar) {
+  const cals = await api('/calendarios');
+  const linha = (c) => `
+    <li data-id="${c.id}">
+      <div class="cal-linha">
+        <span class="ponto externo" style="--cor:${esc(c.cor)};width:12px;height:12px;display:inline-block;flex:none"></span>
+        <div class="corpo">
+          <strong>${esc(c.nome)}</strong> ${c.ativo ? '' : '<span class="badge">oculto</span>'}
+          <div class="small muted">${c.erro ? `<span class="badge erro">erro</span> ${esc(c.erro)}` : `${c.total_eventos} compromisso(s) · atualizado ${c.ultima_sync ? relativo(c.ultima_sync) : '—'}`}</div>
+        </div>
+        <div class="cal-botoes"><button class="btn pequeno cal-ativo">${c.ativo ? 'Ocultar' : 'Mostrar'}</button>
+        <button class="btn pequeno perigo cal-remover">Remover</button></div>
+      </div>
+    </li>`;
+  abrirModal('Calendários do iPhone', `
+    <p class="small muted" style="margin-top:0">Os compromissos aparecem na Agenda do app com a cor do calendário, só para consulta: para criar ou mudar um compromisso pessoal, use o Calendário do iPhone. O app atualiza sozinho a cada 15 minutos.</p>
+    ${cals.length ? `<ul class="lista">${cals.map(linha).join('')}</ul><div class="acoes" style="margin:.5rem 0 1rem"><button class="btn pequeno" id="cal-sync">Atualizar agora</button></div>` : ''}
+    <details ${cals.length ? '' : 'open'} class="card" style="padding:.75rem">
+      <summary><strong>Como pegar o link no iPhone</strong></summary>
+      <ol class="small" style="padding-left:1.2rem;margin:.5rem 0 0">
+        <li>Abra o app <strong>Calendário</strong> e toque em <strong>Calendários</strong> (embaixo).</li>
+        <li>Toque no <strong>ⓘ</strong> ao lado do calendário (ex.: “Pessoal” ou “Casa”).</li>
+        <li>Ative <strong>Calendário Público</strong> e toque em <strong>Compartilhar Link…</strong> → <strong>Copiar</strong>.</li>
+        <li>Cole aqui embaixo. Repita para cada calendário que quiser ver.</li>
+      </ol>
+      <p class="small muted" style="margin:.5rem 0 0">Quem tiver esse link consegue ver os compromissos do calendário; não compartilhe com ninguém. Para cortar o acesso, basta desativar o “Calendário Público” no iPhone.</p>
+    </details>
+    <form id="form-cal" style="margin-top:1rem">
+      <div class="campo"><label for="cal-link">Link do calendário</label><input id="cal-link" placeholder="webcal://p00-caldav.icloud.com/published/2/…" autocomplete="off" autocapitalize="off" spellcheck="false" required></div>
+      <div class="campos-2">
+        <div class="campo"><label for="cal-nome">Nome</label><input id="cal-nome" placeholder="Pessoal" maxlength="80"></div>
+        <div class="campo"><label for="cal-cor">Cor</label><select id="cal-cor">${CORES_CAL.map((c, i) => `<option value="${c}" ${i === cals.length % CORES_CAL.length ? 'selected' : ''} style="color:${c}">● ${['Roxo', 'Laranja', 'Verde', 'Vermelho', 'Azul', 'Abóbora', 'Cinza'][i]}</option>`).join('')}</select></div>
+      </div>
+      <footer><button type="button" class="btn" data-fechar>Fechar</button><button class="btn primario">Adicionar calendário</button></footer>
+    </form>`, {
+    aoAbrir: (m, fechar) => {
+      const reabrir = () => { fechar(); aoMudar?.(); gerenciarCalendarios(aoMudar); };
+      $('#form-cal', m).onsubmit = async (e) => {
+        e.preventDefault();
+        const b = $('#form-cal button.primario', m);
+        b.disabled = true;
+        b.textContent = 'Lendo o calendário…';
+        try {
+          const c = await api('/calendarios', { metodo: 'POST', corpo: { link: $('#cal-link', m).value, nome: $('#cal-nome', m).value, cor: $('#cal-cor', m).value } });
+          toast(`Calendário “${c.nome}” adicionado (${c.total_eventos} compromissos).`);
+          reabrir();
+        } catch (err) {
+          toast(err.message);
+          b.disabled = false;
+          b.textContent = 'Adicionar calendário';
+        }
+      };
+      $$('li[data-id]', m).forEach((li) => {
+        const id = li.dataset.id;
+        const c = cals.find((x) => String(x.id) === id);
+        $('.cal-ativo', li).onclick = async () => { await api(`/calendarios/${id}`, { metodo: 'PUT', corpo: { ativo: !c.ativo } }); reabrir(); };
+        $('.cal-remover', li).onclick = async () => {
+          fechar();
+          if (await confirmar(`Remover o calendário “${c.nome}” da Agenda do app? (Nada é apagado no iPhone.)`)) {
+            await api(`/calendarios/${id}`, { metodo: 'DELETE' });
+            toast('Calendário removido.');
+          }
+          aoMudar?.();
+          gerenciarCalendarios(aoMudar);
+        };
+      });
+      const sync = $('#cal-sync', m);
+      if (sync) sync.onclick = async () => {
+        sync.disabled = true;
+        sync.textContent = 'Atualizando…';
+        await api('/calendarios/sincronizar', { metodo: 'POST' }).catch((err) => toast(err.message));
+        reabrir();
+      };
+    },
+  });
 }
 
 // ───────────── configurações ─────────────

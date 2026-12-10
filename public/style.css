@@ -583,3 +583,11 @@ a.item-clicavel:hover .seta { color: var(--primary); }
 .badge.tipo-demanda { background: #f3ead6; color: #7a5a12; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .badge.tipo-demanda { background: #43381f; color: #f0dca8; } }
 @media (max-width: 760px) { .submenu, .nav .seta-sub { display: none !important; } }
+
+/* compromissos do iPhone (somente leitura) */
+.evento-chip.externo { border-left-color: var(--cor, #8e44ad); background: color-mix(in srgb, var(--cor, #8e44ad) 14%, var(--surface)); }
+.ponto.externo { background: var(--cor, #8e44ad); }
+.lembrete-item.externo { border-left: 4px solid var(--cor, #8e44ad); background: color-mix(in srgb, var(--cor, #8e44ad) 6%, var(--surface)); }
+.cal-linha { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.cal-linha .corpo { flex: 1 1 180px; min-width: 0; }
+.cal-botoes { display: flex; gap: .5rem; margin-left: auto; }

@@ -1,5 +1,6 @@
 import express from 'express';
 import { processosDiarios } from './resumo.js';
+import { mascararLink, normalizarLinkCalendario, sincronizarCalendario, sincronizarCalendarios } from './calendario_ics.js';
 import { TIPOS_DEMANDA, preencherTipoDemanda } from './tipos_demanda.js';
 import { calcularProximaConsulta, ehLembreteDeConsulta, processoDoLembrete, registrarConsulta, sincronizarConsulta } from './consulta.js';
 import crypto from 'node:crypto';
@@ -1389,6 +1390,101 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       favorito: b.favorito === true || b.favorito === 1 || b.favorito === '1' ? 1 : 0,
     };
   }
+
+  // ───────────── calendários do iPhone (link público .ics, somente leitura) ─────────────
+  const calendarioPublico = (c) => ({ ...c, url: undefined, link: mascararLink(c.url) });
+  const corValida = (c) => (/^#[0-9a-f]{6}$/i.test(String(c || '')) ? c : '#8e44ad');
+
+  app.get(
+    '/api/calendarios',
+    a(async (req, res) => {
+      res.json((await req.db.all('SELECT * FROM calendarios_externos ORDER BY id')).map(calendarioPublico));
+    }),
+  );
+
+  app.post(
+    '/api/calendarios',
+    a(async (req, res) => {
+      let url;
+      try {
+        url = normalizarLinkCalendario(req.body?.link);
+      } catch (e) {
+        return erro(res, 400, e.message);
+      }
+      if (await req.db.get('SELECT id FROM calendarios_externos WHERE url = ?', url)) return erro(res, 409, 'Esse calendário já foi adicionado.');
+      const nome = String(req.body?.nome || '').trim().slice(0, 80) || 'iPhone';
+      const cal = await req.db.get(
+        'INSERT INTO calendarios_externos (nome, url, cor) VALUES (?, ?, ?) RETURNING *',
+        nome,
+        url,
+        corValida(req.body?.cor),
+      );
+      const r = await sincronizarCalendario(req.db, cal, { fetchFn });
+      if (!r.ok) {
+        await req.db.run('DELETE FROM calendarios_externos WHERE id = ?', cal.id);
+        return erro(res, 400, `Não consegui ler esse calendário: ${r.erro}`);
+      }
+      res.status(201).json(calendarioPublico(await req.db.get('SELECT * FROM calendarios_externos WHERE id = ?', cal.id)));
+    }),
+  );
+
+  app.put(
+    '/api/calendarios/:id',
+    a(async (req, res) => {
+      const atual = await req.db.get('SELECT * FROM calendarios_externos WHERE id = ?', req.params.id);
+      if (!atual) return erro(res, 404, 'Calendário não encontrado.');
+      const b = req.body || {};
+      await req.db.run(
+        'UPDATE calendarios_externos SET nome = ?, cor = ?, ativo = ? WHERE id = ?',
+        b.nome !== undefined ? String(b.nome).trim().slice(0, 80) || atual.nome : atual.nome,
+        b.cor !== undefined ? corValida(b.cor) : atual.cor,
+        b.ativo !== undefined ? (b.ativo ? 1 : 0) : atual.ativo,
+        atual.id,
+      );
+      res.json(calendarioPublico(await req.db.get('SELECT * FROM calendarios_externos WHERE id = ?', atual.id)));
+    }),
+  );
+
+  app.delete(
+    '/api/calendarios/:id',
+    a(async (req, res) => {
+      await req.db.run('DELETE FROM calendarios_externos WHERE id = ?', req.params.id);
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/calendarios/sincronizar',
+    a(async (req, res) => {
+      res.json(await sincronizarCalendarios(req.db, { fetchFn, forcar: true }));
+    }),
+  );
+
+  /** Eventos dos calendários ativos no período (?de=&ate= em ISO). Atualiza antes se estiverem velhos. */
+  app.get(
+    '/api/eventos-externos',
+    a(async (req, res) => {
+      const de = new Date(String(req.query.de || ''));
+      const ate = new Date(String(req.query.ate || ''));
+      if (isNaN(de) || isNaN(ate)) return erro(res, 400, 'Período inválido.');
+      // Se o agendador estiver parado, atualiza aqui (calendários com mais de 30 min).
+      try {
+        await sincronizarCalendarios(req.db, { fetchFn, minutos: 30 });
+      } catch {
+        /* mostra o que já tem */
+      }
+      const linhas = await req.db.all(
+        `SELECT e.id, e.inicio, e.fim, e.dia_inteiro, e.titulo, e.local, c.nome AS calendario, c.cor
+           FROM eventos_externos e JOIN calendarios_externos c ON c.id = e.calendario_id
+          WHERE c.ativo = 1 AND e.fim >= ? AND e.inicio < ?
+          ORDER BY e.inicio`,
+        de.toISOString().slice(0, 10),
+        ate.toISOString(),
+      );
+      // Eventos com hora: confere o período com precisão (a consulta acima é larga por causa dos de dia inteiro).
+      res.json(linhas.filter((e) => e.dia_inteiro || (new Date(e.fim) >= de && new Date(e.inicio) < ate)));
+    }),
+  );
 
   app.get(
     '/api/fluxos',

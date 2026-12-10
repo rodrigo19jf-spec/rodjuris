@@ -178,6 +178,30 @@ CREATE TABLE IF NOT EXISTS fluxos (
   atualizado_em TEXT NOT NULL DEFAULT ${AGORA_SQL}
 );
 
+CREATE TABLE IF NOT EXISTS calendarios_externos (
+  id SERIAL PRIMARY KEY,
+  nome TEXT NOT NULL,
+  url TEXT NOT NULL,
+  cor TEXT NOT NULL DEFAULT '#8e44ad',
+  ativo INTEGER NOT NULL DEFAULT 1,
+  ultima_sync TEXT,
+  erro TEXT,
+  total_eventos INTEGER NOT NULL DEFAULT 0,
+  criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL}
+);
+
+CREATE TABLE IF NOT EXISTS eventos_externos (
+  id SERIAL PRIMARY KEY,
+  calendario_id INTEGER NOT NULL REFERENCES calendarios_externos(id) ON DELETE CASCADE,
+  uid TEXT,
+  inicio TEXT NOT NULL,          -- ISO UTC, ou AAAA-MM-DD quando é de dia inteiro
+  fim TEXT NOT NULL,             -- idem (dia inteiro: exclusivo)
+  dia_inteiro INTEGER NOT NULL DEFAULT 0,
+  titulo TEXT NOT NULL,
+  local TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_eventos_externos_inicio ON eventos_externos (inicio);
+
 CREATE TABLE IF NOT EXISTS recursos (
   id SERIAL PRIMARY KEY,
   processo_id INTEGER NOT NULL REFERENCES processos(id) ON DELETE CASCADE,
@@ -322,6 +346,30 @@ CREATE INDEX IF NOT EXISTS ix_recursos_numero ON recursos(numero);
        WHEN translate(lower(classe), 'áàãâéêíóôõúç', 'aaaaeeiooouc') LIKE '%procedimento comum%' THEN 'acao_comum'
      END
    WHERE tipo_demanda IS NULL AND classe IS NOT NULL;`,
+  // Calendários do iPhone (link público .ics), somente leitura.
+  `CREATE TABLE IF NOT EXISTS calendarios_externos (
+  id SERIAL PRIMARY KEY,
+  nome TEXT NOT NULL,
+  url TEXT NOT NULL,
+  cor TEXT NOT NULL DEFAULT '#8e44ad',
+  ativo INTEGER NOT NULL DEFAULT 1,
+  ultima_sync TEXT,
+  erro TEXT,
+  total_eventos INTEGER NOT NULL DEFAULT 0,
+  criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL}
+);
+
+CREATE TABLE IF NOT EXISTS eventos_externos (
+  id SERIAL PRIMARY KEY,
+  calendario_id INTEGER NOT NULL REFERENCES calendarios_externos(id) ON DELETE CASCADE,
+  uid TEXT,
+  inicio TEXT NOT NULL,          -- ISO UTC, ou AAAA-MM-DD quando é de dia inteiro
+  fim TEXT NOT NULL,             -- idem (dia inteiro: exclusivo)
+  dia_inteiro INTEGER NOT NULL DEFAULT 0,
+  titulo TEXT NOT NULL,
+  local TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_eventos_externos_inicio ON eventos_externos (inicio);`,
 ];
 
 /** Cria as tabelas (se preciso) e aplica as migrações pendentes. `exec` roda SQL sem parâmetros. */
