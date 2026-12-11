@@ -716,16 +716,120 @@ function ligarPublicacoes(raiz, aoMudar) {
 }
 
 // ───────────── painel ─────────────
+/**
+ * Quadro "Hoje" do Painel: compromissos do dia em ordem de horário (app em azul, iPhone em verde),
+ * com marcação de "agora", destaque do próximo e um resumo de amanhã.
+ */
+function montarQuadroHoje(lembretes, externos) {
+  const agora = new Date();
+  const kHoje = ymdLocal(agora);
+  const amanha = new Date(agora); amanha.setDate(amanha.getDate() + 1);
+  const kAmanha = ymdLocal(amanha);
+  const itens = { [kHoje]: [], [kAmanha]: [] };
+  const lembretesHoje = [];
+  for (const l of lembretes) {
+    const k = ymdLocal(new Date(l.data_hora));
+    if (!itens[k]) continue;
+    if (k === kHoje) lembretesHoje.push(l);
+    itens[k].push({ ordem: l.data_hora, inicio: new Date(l.data_hora), fim: new Date(l.data_hora), diaTodo: false, cor: corLembrete(l), html: () => linhaHojeLembrete(l) });
+  }
+  for (const e of externos) {
+    for (const [k, parte] of diasDoEvento(e)) {
+      if (!itens[k]) continue;
+      const diaTodo = e.dia_inteiro || parte === 'meio';
+      const ev = { ...e, parte };
+      const ini = parte === 'fim' || diaTodo ? null : new Date(e.inicio);
+      itens[k].push({
+        ordem: diaTodo ? ' ' : parte === 'fim' ? ' ~' : e.inicio,
+        inicio: ini || new Date(`${k}T00:00`),
+        fim: e.dia_inteiro ? new Date(`${k}T23:59`) : new Date(parte === 'inicio' || diaTodo ? `${k}T23:59` : e.fim),
+        diaTodo,
+        cor: e.cor,
+        html: () => linhaHojeExterno(ev),
+      });
+    }
+  }
+  const ordenar = (lista) => lista.sort((a, b) => (a.ordem < b.ordem ? -1 : a.ordem > b.ordem ? 1 : 0));
+  const deHoje = ordenar(itens[kHoje]);
+  const deAmanha = ordenar(itens[kAmanha]);
+
+  // "agora" entra antes do primeiro compromisso com horário que ainda não começou
+  const proximo = deHoje.find((i) => !i.diaTodo && i.inicio > agora);
+  let linhas = '';
+  let agoraPosto = false;
+  for (const i of deHoje) {
+    if (!agoraPosto && i === proximo && deHoje.some((x) => !x.diaTodo && x.inicio <= agora)) {
+      linhas += `<li class="hoje-agora"><span>agora · ${fmtHora(agora.toISOString())}</span></li>`;
+      agoraPosto = true;
+    }
+    const passou = !i.diaTodo && i.fim < agora && i.inicio < agora;
+    linhas += `<li class="hoje-item ${passou ? 'passou' : ''} ${i === proximo ? 'proximo' : ''}" style="--cor:${esc(i.cor)}">${i.html()}</li>`;
+  }
+  const faltam = deHoje.filter((i) => !i.diaTodo && i.inicio > agora).length;
+  const resumoAmanha = deAmanha.length
+    ? `Amanhã: ${deAmanha.length} compromisso${deAmanha.length > 1 ? 's' : ''}${(() => { const p = deAmanha.find((i) => !i.diaTodo && i.ordem.length > 3); return p ? `, o primeiro às ${fmtHora(p.inicio.toISOString())}` : ''; })()}`
+    : 'Amanhã: nada agendado';
+  const html = `
+    <section class="card quadro-hoje" id="quadro-hoje">
+      <div class="secao-titulo" style="margin-top:0">
+        <h2>🗓 Hoje ${deHoje.length ? `<span class="badge">${deHoje.length}</span>` : ''}</h2>
+        <div class="acoes"><button class="btn pequeno" id="hoje-novo">${icone('mais')} Compromisso</button><a class="btn pequeno" href="#/agenda">Agenda</a></div>
+      </div>
+      ${deHoje.length
+        ? `${proximo ? `<p class="small muted" style="margin:-.25rem 0 .5rem">${faltam} compromisso${faltam > 1 ? 's' : ''} pela frente · próximo ${relativo(proximo.inicio.toISOString())}</p>` : ''}<ul class="hoje-lista">${linhas}</ul>`
+        : '<p class="vazio" style="margin:.25rem 0">Nenhum compromisso para hoje.</p>'}
+      <a class="small hoje-amanha" href="#/agenda">${resumoAmanha} ›</a>
+    </section>`;
+  return { html, lembretes: lembretesHoje };
+}
+
+function linhaHojeLembrete(l) {
+  const atrasado = !l.concluido && new Date(l.data_hora) < new Date();
+  return `
+    <span class="hoje-hora">${fmtHora(l.data_hora)}</span>
+    <span class="hoje-barra"></span>
+    <div class="hoje-corpo ${l.concluido ? 'concluido' : ''}">
+      <div class="hoje-titulo editar-lembrete" data-id="${l.id}" role="button" tabindex="0" title="Abrir para editar" style="cursor:pointer">${esc(l.titulo)}</div>
+      <div class="small muted">${esc(TIPOS[l.tipo] || 'Lembrete')}${l.processo_id ? ` · <a href="#/processos/${l.processo_id}">${esc(l.processo_titulo || formatarCnj(l.processo_numero))}</a>` : ''}${atrasado && l.tipo === 'prazo' ? ' · <span style="color:var(--danger);font-weight:600">vencendo</span>' : ''}</div>
+    </div>
+    <div class="hoje-acoes">
+      <input type="checkbox" class="concluir" data-id="${l.id}" ${l.concluido ? 'checked' : ''} aria-label="Concluído" title="Marcar como feito">
+      <button class="btn pequeno editar-lembrete" data-id="${l.id}" aria-label="Editar">Editar</button>
+    </div>`;
+}
+
+function linhaHojeExterno(e) {
+  const hora = e.dia_inteiro || e.parte === 'meio' ? 'Dia todo' : e.parte === 'fim' ? `até ${fmtHora(e.fim)}` : fmtHora(e.inicio);
+  const fimTxt = !e.dia_inteiro && (e.parte === 'unico' || !e.parte) && e.fim !== e.inicio ? ` · até ${fmtHora(e.fim)}` : '';
+  return `
+    <span class="hoje-hora">${hora}</span>
+    <span class="hoje-barra"></span>
+    <div class="hoje-corpo">
+      <div class="hoje-titulo">${esc(e.titulo)}</div>
+      <div class="small muted">📱 ${esc(e.calendario)}${fimTxt}${e.local ? ` · ${esc(e.local)}` : ''}</div>
+    </div>`;
+}
+
 async function telaPainel(c) {
   definirTopo('Painel', {
     acoes: `<button class="btn" id="verificar-agora">${icone('atualizar')}<span class="so-desktop">Verificar agora</span></button>`,
   });
-  const d = await api('/painel');
+  // Compromissos de hoje e amanhã (app + iPhone) para o quadro "Hoje".
+  const hoje0 = new Date(); hoje0.setHours(0, 0, 0, 0);
+  const depois0 = new Date(hoje0); depois0.setDate(depois0.getDate() + 2);
+  const periodo = new URLSearchParams({ de: hoje0.toISOString(), ate: depois0.toISOString() });
+  const [d, lembHoje, extHoje] = await Promise.all([
+    api('/painel'),
+    api(`/lembretes?${periodo}`).catch(() => []),
+    api(`/eventos-externos?${periodo}`).catch(() => []),
+  ]);
+  const quadroHoje = montarQuadroHoje(lembHoje, extHoje);
   c.innerHTML = `
     <div class="saudacao">
       <div class="saudacao-titulo">${(() => { const h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; })()}!</div>
       <div class="muted">${(() => { const t = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); return t[0].toUpperCase() + t.slice(1); })()}</div>
     </div>
+    ${quadroHoje.html}
     <div class="grade grade-stats">
       <a class="card stat cor-azul" href="#/processos"><span class="stat-icone">${icone('processos')}</span><div><div class="valor">${d.processosAtivos}</div><div class="rotulo">Processos ativos</div></div></a>
       <a class="card stat cor-verde" href="#/processos"><span class="stat-icone">${icone('atualizar')}</span><div><div class="valor">${d.processosMonitorados}</div><div class="rotulo">Monitorados</div></div></a>
@@ -801,6 +905,8 @@ async function telaPainel(c) {
   ligarLembretes(c, d.proximos, () => telaPainel(c));
   $$('.cadastrar-de-pub', c).forEach((b) => b.addEventListener('click', () => formProcesso({ numero: b.dataset.numero })));
   $('#novo-lembrete').onclick = () => formLembrete(null, () => telaPainel(c));
+  ligarLembretes($('#quadro-hoje'), quadroHoje.lembretes, () => telaPainel(c));
+  $('#hoje-novo')?.addEventListener('click', () => formLembrete({ data_inicial: ymdLocal(new Date()) }, () => telaPainel(c)));
   $('#marcar-andamentos')?.addEventListener('click', async () => {
     await api('/andamentos/marcar-todos', { metodo: 'POST' });
     toast('Andamentos marcados como vistos.');
