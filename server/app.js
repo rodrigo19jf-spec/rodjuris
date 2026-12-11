@@ -526,6 +526,9 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
              (SELECT COUNT(*)::int FROM publicacoes pu WHERE pu.processo_id = p.id AND pu.lida = 0) AS pub_nao_lidas,
              (SELECT COUNT(*)::int FROM andamentos an WHERE an.processo_id = p.id AND an.lida = 0) AS and_nao_lidos,
              (SELECT COUNT(*)::int FROM recursos rc WHERE rc.processo_id = p.id) AS total_recursos,
+             (SELECT pz.descricao FROM prazos pz WHERE pz.processo_id = p.id AND pz.situacao = 'aberto' ORDER BY pz.vencimento, pz.id LIMIT 1) AS proximo_prazo_desc,
+             (SELECT pz.vencimento FROM prazos pz WHERE pz.processo_id = p.id AND pz.situacao = 'aberto' ORDER BY pz.vencimento, pz.id LIMIT 1) AS proximo_prazo_venc,
+             (SELECT COUNT(*)::int FROM prazos pz WHERE pz.processo_id = p.id AND pz.situacao = 'aberto') AS prazos_abertos,
              (SELECT MIN(l.data_hora) FROM lembretes l WHERE l.processo_id = p.id AND l.concluido = 0) AS proximo_lembrete,
              (SELECT a.data || COALESCE(' ' || a.hora, '') FROM audiencias a WHERE a.numero_processo = p.numero AND a.data >= ? ORDER BY a.data, a.hora NULLS LAST LIMIT 1) AS proxima_audiencia
            FROM processos p ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
@@ -534,7 +537,14 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
         dataBrasilia(agoraIso()),
         ...params,
       );
-      res.json(rows);
+      const hojeLista = dataBrasilia(agoraIso());
+      res.json(
+        rows.map((r) => {
+          if (!r.proximo_prazo_venc) return r;
+          const f = enriquecerPrazo({ vencimento: r.proximo_prazo_venc }, hojeLista);
+          return { ...r, proximo_prazo_dias_corridos: f.dias_corridos, proximo_prazo_dias_uteis: f.dias_uteis };
+        }),
+      );
     }),
   );
 

@@ -1043,6 +1043,7 @@ async function telaProcessos(c) {
           ${seloLiminar(p.liminar)}
           ${seloCumprimento(p)}
           ${p.tribunal ? `<span class="badge">${esc(p.tribunal)}</span>` : ''}
+          ${seloPrazo(p.proximo_prazo_venc ? { descricao: p.proximo_prazo_desc, vencimento: p.proximo_prazo_venc, dias_corridos: p.proximo_prazo_dias_corridos, dias_uteis: p.proximo_prazo_dias_uteis } : null, { total: p.prazos_abertos })}
           ${seloTipoDemanda(p)}
           ${seloGrupo(p)}
           ${seloConsulta(p)}
@@ -1156,6 +1157,21 @@ function formProcesso(proc = null, aoSalvar, { focoCumprimento = false } = {}) {
         })()}
       </fieldset>
       <div class="campo"><label for="f-passo">Próximo passo <span class="muted small">(opcional)</span></label><input id="f-passo" maxlength="500" placeholder="Ex.: cobrar resposta da Farmácia na sexta" value="${esc(p.proximo_passo || '')}"></div>
+      ${editando
+        ? `<div class="prazos-resumo" id="f-prazos-resumo"><div class="small muted">⏳ Prazos em aberto: carregando…</div></div>`
+        : `<details class="prazo-no-cadastro" id="f-prazo-bloco">
+            <summary>➕ Registrar um prazo agora <span class="muted small">(opcional)</span></summary>
+            <div class="campo" style="margin-top:.6rem"><label for="fp-desc">Ato / prazo</label>
+              <input id="fp-desc" maxlength="200" list="fp-atos" placeholder="Ex.: Contestação, Informações, Contrarrazões">
+              <datalist id="fp-atos">${ATOS_SUGERIDOS.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
+            <div class="campos-3">
+              <div class="campo"><label for="fp-ini">Intimação / ciência</label><input type="date" id="fp-ini" value="${ymdLocal(new Date())}"></div>
+              <div class="campo"><label for="fp-qtd">Prazo (dias)</label><input type="number" id="fp-qtd" min="1" max="3650" inputmode="numeric" placeholder="15"></div>
+              <div class="campo"><label for="fp-unid">Contagem</label><select id="fp-unid">${Object.entries(UNIDADES_PRAZO).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+            </div>
+            <div class="campo" style="margin-bottom:0"><label for="fp-venc">Vencimento</label><input type="date" id="fp-venc">
+              <div class="ajuda" id="fp-obs">Calculado pela intimação e pelo prazo (já com eventual dobro); confira e ajuste se preciso. Avisos: 5, 2 e 1 dia útil antes e no dia.</div></div>
+          </details>`}
       <div id="erro-proc" class="alerta-caixa erro" hidden style="margin-top:.75rem"></div>
       <footer><button type="button" class="btn" data-fechar>Cancelar</button><button class="btn primario">Salvar</button></footer>
     </form>`, {
@@ -1205,8 +1221,54 @@ function formProcesso(proc = null, aoSalvar, { focoCumprimento = false } = {}) {
           b.disabled = false;
         }
       };
+      // Prazo no cadastro (novo processo): vencimento calculado na hora.
+      if (!editando) {
+        const recalc = async () => {
+          const data = $('#fp-ini', m).value;
+          const quantidade = Number($('#fp-qtd', m).value);
+          if (!data || !quantidade) return;
+          try {
+            const r = await api('/prazos/calcular', { metodo: 'POST', corpo: { data, quantidade, unidade: $('#fp-unid', m).value, prorrogar: true } });
+            $('#fp-venc', m).value = r.data;
+            const [a, mm, d] = r.data.split('-').map(Number);
+            $('#fp-obs', m).textContent = `Vence ${new Date(a, mm - 1, d).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' })}. ${r.observacao}`;
+          } catch {
+            /* mantém */
+          }
+        };
+        ['#fp-ini', '#fp-qtd', '#fp-unid'].forEach((sel) => $(sel, m).addEventListener('input', recalc));
+      } else {
+        // Edição: só o resumo dos prazos em aberto (o cadastro fica na aba "Prazos e lembretes").
+        const caixa = $('#f-prazos-resumo', m);
+        const montar = (lista) => {
+          caixa.innerHTML = lista.length
+            ? `<div class="small" style="font-weight:600;margin-bottom:.3rem">⏳ Prazos em aberto (${lista.length})</div>
+               <ul class="lista small">${lista.map((x) => { const st = estadoPrazo(x); return `<li style="padding:.3rem 0"><strong>${esc(x.descricao)}</strong> — vence ${fmtData(x.vencimento)} · <span class="selo-prazo-txt prazo-${st.classe}">${st.texto}</span></li>`; }).join('')}</ul>
+               <a class="small" href="#/processos/${p.id}?aba=lembretes" data-fechar>Gerenciar prazos deste processo ›</a>`
+            : `<div class="small muted">⏳ Nenhum prazo em aberto. <a href="#/processos/${p.id}?aba=lembretes" data-fechar>Registrar na aba “Prazos e lembretes” ›</a></div>`;
+        };
+        if (p.prazos) montar(p.prazos.filter((x) => x.situacao === 'aberto'));
+        else api(`/prazos?situacao=aberto&processo_id=${p.id}`).then(montar).catch(() => (caixa.hidden = true));
+      }
       $('#form-proc', m).onsubmit = async (e) => {
         e.preventDefault();
+        // Prazo opcional do cadastro: se começou a preencher, confere antes de salvar o processo.
+        const blocoPz = !editando && $('#f-prazo-bloco', m);
+        const prazoNovo = blocoPz && $('#fp-desc', m).value.trim()
+          ? { descricao: $('#fp-desc', m).value, data_inicio: $('#fp-ini', m).value || null, quantidade: $('#fp-qtd', m).value ? Number($('#fp-qtd', m).value) : null, unidade: $('#fp-unid', m).value, vencimento: $('#fp-venc', m).value || null }
+          : null;
+        if (blocoPz && !prazoNovo && ($('#fp-qtd', m).value || $('#fp-venc', m).value)) {
+          blocoPz.open = true;
+          $('#erro-proc', m).textContent = 'Informe o ato do prazo (ex.: Contestação) ou apague os campos do prazo.';
+          $('#erro-proc', m).hidden = false;
+          return;
+        }
+        if (prazoNovo && !prazoNovo.vencimento && !(prazoNovo.data_inicio && prazoNovo.quantidade)) {
+          blocoPz.open = true;
+          $('#erro-proc', m).textContent = 'Para o prazo, informe a intimação e os dias, ou o vencimento.';
+          $('#erro-proc', m).hidden = false;
+          return;
+        }
         const corpo = {
           numero: $('#f-numero', m).value,
           titulo: $('#f-titulo', m).value,
@@ -1236,8 +1298,17 @@ function formProcesso(proc = null, aoSalvar, { focoCumprimento = false } = {}) {
         };
         try {
           const salvo = await api(editando ? `/processos/${p.id}` : '/processos', { metodo: editando ? 'PUT' : 'POST', corpo });
+          let avisoPrazo = '';
+          if (prazoNovo) {
+            try {
+              const pz = await api(`/processos/${salvo.id}/prazos`, { metodo: 'POST', corpo: prazoNovo });
+              avisoPrazo = ` Prazo “${pz.descricao}” registrado (vence ${fmtData(pz.vencimento)}).`;
+            } catch (errPz) {
+              avisoPrazo = ` O prazo não foi salvo (${errPz.message}): registre na aba “Prazos e lembretes”.`;
+            }
+          }
           fechar();
-          toast(editando ? 'Processo atualizado.' : 'Processo cadastrado. Buscando publicações e andamentos…');
+          toast((editando ? 'Processo atualizado.' : 'Processo cadastrado. Buscando publicações e andamentos…') + avisoPrazo);
           if (aoSalvar) aoSalvar(salvo);
           else location.hash = `#/processos/${salvo.id}`;
         } catch (err) {
@@ -1268,6 +1339,7 @@ async function telaProcesso(c, id, abaInicial) {
             ${seloAudiencia(p)}
             ${seloLiminar(p.liminar)}
             ${seloCumprimento(p)}
+            ${(() => { const ab = p.prazos.filter((x) => x.situacao === 'aberto'); return seloPrazo(ab[0], { total: ab.length, link: `#/processos/${p.id}?aba=lembretes` }); })()}
             ${seloTipoDemanda(p)}
             ${seloGrupo(p)}
             ${p.pje_situacao === 'ativo' ? '<span class="badge ok" title="Andamentos lidos direto da Consulta Pública do PJe do TJMG">Andamentos via PJe TJMG</span>' : ''}
@@ -2185,6 +2257,16 @@ function estadoPrazo(x) {
   const u = x.dias_uteis;
   const txt = u <= 1 ? 'Vence no próximo dia útil' : `Faltam ${u} dias úteis`;
   return { classe: u <= 2 ? 'urgente' : u <= 5 ? 'atencao' : 'normal', texto: txt };
+}
+
+/** Etiqueta "⏳ Contestação · 15/03" com a cor da urgência. `x`: { descricao, vencimento, dias_corridos, dias_uteis }. */
+function seloPrazo(x, { total = 1, link = null } = {}) {
+  if (!x?.vencimento) return '';
+  const st = estadoPrazo({ ...x, situacao: 'aberto' });
+  const [, m, d] = x.vencimento.split('-');
+  const txt = `⏳ ${esc(x.descricao)} · ${d}/${m}${total > 1 ? ` <span style="opacity:.75">+${total - 1}</span>` : ''}`;
+  const attrs = `class="badge selo-prazo prazo-${st.classe}" title="${esc(`Prazo: ${x.descricao} — ${st.texto}`)}"`;
+  return link ? `<a ${attrs} href="${link}">${txt}</a>` : `<span ${attrs}>${txt}</span>`;
 }
 
 function htmlPrazo(x, { mostrarProcesso = true, compacto = false } = {}) {

@@ -658,3 +658,11 @@ a.item-clicavel:hover .seta { color: var(--primary); }
   .prazo-item { grid-template-columns: 3.2rem 1fr; }
   .prazo-acoes { grid-column: 2; justify-content: flex-start; }
 }
+
+/* prazo no cadastro do processo e etiqueta do próximo prazo */
+.prazo-no-cadastro { border: 1px dashed var(--border); border-radius: 10px; padding: .6rem .75rem; margin: .25rem 0 .75rem; }
+.prazo-no-cadastro[open] { border-style: solid; background: var(--surface-2); }
+.prazo-no-cadastro summary { cursor: pointer; font-weight: 600; }
+.prazos-resumo { border: 1px solid var(--border); border-radius: 10px; padding: .6rem .75rem; margin: .25rem 0 .75rem; background: var(--surface-2); }
+.badge.selo-prazo { background: color-mix(in srgb, var(--pz) 14%, var(--surface)); color: var(--pz); font-weight: 600; text-decoration: none; }
+.selo-prazo-txt { color: var(--pz); font-weight: 600; }

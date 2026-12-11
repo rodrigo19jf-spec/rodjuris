@@ -1686,6 +1686,11 @@ test('prazos processuais: cálculo, validação, lembrete na agenda, avisos 5/2/
   let abertos = (await req('/api/prazos?situacao=aberto')).corpo;
   assert.ok(abertos.some((x) => x.id === pz.id) && !abertos.some((x) => x.id === c.id));
   assert.equal(typeof abertos[0].dias_uteis, 'number');
+  const naLista = (await req('/api/processos?grupo=todos')).corpo.find((x) => x.id === proc.id);
+  assert.equal(naLista.proximo_prazo_desc, 'Antigo', 'o mais urgente (vencido) primeiro');
+  assert.equal(naLista.proximo_prazo_venc, '2020-01-10');
+  assert.equal(naLista.prazos_abertos, 2);
+  assert.ok(naLista.proximo_prazo_dias_corridos < 0);
   const det = (await req(`/api/processos/${proc.id}`)).corpo;
   assert.equal(det.prazos.length, 3);
   assert.equal(det.prazos[0].situacao, 'aberto');
