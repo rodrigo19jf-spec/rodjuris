@@ -7,7 +7,7 @@
 
 import { agoraIso } from './db.js';
 import { formatarCnj } from './cnj.js';
-import { dataBrasilia, isoBrasilia, vencimentoDiasUteis } from './prazos.js';
+import { dataBrasilia, ehDiaUtil, isoBrasilia, vencimentoDiasUteis } from './prazos.js';
 
 export const SITUACOES_CUMPRIMENTO = ['pendente', 'andamento', 'parcial', 'cumprida'];
 export const ROTULO_CUMPRIMENTO = {
@@ -133,13 +133,23 @@ export async function agendarCobrancas(db) {
 }
 
 /** Calculadora de prazo para o botão "Calcular" (sugestão — o usuário confere). */
-export function calcularPrazo({ data, quantidade, unidade }) {
+export function calcularPrazo({ data, quantidade, unidade, prorrogar = false }) {
   const n = Math.max(1, Math.min(Number(quantidade) || 0, 3650));
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(data || '')) || Number.isNaN(new Date(`${data}T12:00:00Z`).getTime())) throw new Error('Informe a data da intimação.');
   if (unidade === 'corridos') {
     const d = new Date(`${data}T12:00:00Z`);
     d.setUTCDate(d.getUTCDate() + n);
-    return { data: d.toISOString().slice(0, 10), observacao: 'Dias corridos contados a partir do dia seguinte à intimação.' };
+    const original = d.toISOString().slice(0, 10);
+    // Prazo processual que termina em dia sem expediente vai para o 1º dia útil seguinte (CPC, art. 224, § 1º).
+    if (prorrogar && !ehDiaUtil(d)) {
+      for (let i = 0; i < 60 && !ehDiaUtil(d); i++) d.setUTCDate(d.getUTCDate() + 1);
+      const br = (ymd) => ymd.split('-').reverse().join('/');
+      return {
+        data: d.toISOString().slice(0, 10),
+        observacao: `Dias corridos contados a partir do dia seguinte à intimação. Terminaria em ${br(original)} (dia sem expediente forense): prorrogado para o 1º dia útil seguinte (CPC, art. 224, § 1º).`,
+      };
+    }
+    return { data: original, observacao: 'Dias corridos contados a partir do dia seguinte à intimação.' };
   }
   if (unidade === 'horas') {
     const d = new Date(`${data}T12:00:00Z`);

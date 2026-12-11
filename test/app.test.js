@@ -399,7 +399,7 @@ test('atualiza banco criado pela versão anterior (migração)', async () => {
   assert.equal(linhas[0].datajud_em, '2026-11-01T00:00:00.000Z', 'processo que já tinha andamentos não refaz a linha de base');
   assert.equal(linhas[1].datajud_em, null);
   assert.equal(linhas[1].datajud_pendente, 0);
-  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '18');
+  assert.equal(await novo.valor("SELECT valor FROM config WHERE chave = 'schema_versao'"), '19');
   assert.equal(await novo.valor('SELECT COUNT(*)::int FROM fluxos'), 0, 'cria a tabela de fluxos');
   await novo.close();
   fs.rmSync(pasta, { recursive: true, force: true });
@@ -1607,4 +1607,107 @@ test('cor do compromisso: padrão azul (vazio), escolhida no cadastro e mantida 
   assert.equal(c.cor, null, 'cor inválida é ignorada');
   const b2 = (await req(`/api/lembretes/${b.id}`, { metodo: 'PUT', corpo: { titulo: 'Médico (retorno)' } })).corpo;
   assert.equal(b2.cor, '#16a085', 'editar outro campo mantém a cor');
+});
+
+test('prazos processuais: cálculo, validação, lembrete na agenda, avisos 5/2/1/no dia e cumprimento', async () => {
+  const { verificarAvisosPrazos, voltarDiasDeTrabalho, quantoFalta, momentosAviso } = await import('../server/prazos_processuais.js');
+  // régua dos avisos
+  assert.equal(voltarDiasDeTrabalho('2027-03-15', 1), '2027-03-12', 'segunda → sexta anterior');
+  assert.equal(voltarDiasDeTrabalho('2027-03-15', 5), '2027-03-08');
+  assert.deepEqual(momentosAviso('2027-03-15').map((m) => m.quando), ['2027-03-08T11:00:00.000Z', '2027-03-11T11:00:00.000Z', '2027-03-12T11:00:00.000Z', '2027-03-15T11:00:00.000Z']);
+  assert.deepEqual(quantoFalta('2027-03-15', '2027-03-12'), { corridos: 3, uteis: 1 });
+  assert.deepEqual(quantoFalta('2027-03-10', '2027-03-12'), { corridos: -2, uteis: 0 });
+
+  const NUM = gerarCnj(6262621, '2026', '8', '13', '0024');
+  const proc = (await req('/api/processos', { metodo: 'POST', corpo: { numero: NUM, titulo: 'MS Leito UTI', monitorar: false } })).corpo;
+  const add = (corpo) => req(`/api/processos/${proc.id}/prazos`, { metodo: 'POST', corpo });
+  assert.equal((await add({ descricao: '' , vencimento: '2027-03-15' })).status, 400);
+  assert.equal((await add({ descricao: 'Contestação' })).status, 400, 'sem vencimento nem intimação');
+  assert.equal((await add({ descricao: 'Contestação', vencimento: '2027-02-31' })).status, 400);
+  assert.equal((await add({ descricao: 'X', data_inicio: '2027-03-01', quantidade: 0 })).status, 400);
+  assert.equal((await req('/api/processos/999999/prazos', { metodo: 'POST', corpo: { descricao: 'X', vencimento: '2027-03-15' } })).status, 404);
+
+  // calculado: intimação segunda 01/03/2027 + 10 dias úteis = 15/03/2027
+  const r = await add({ descricao: 'Contestação', data_inicio: '2027-03-01', quantidade: 10, unidade: 'uteis', observacao: 'Pedir subsídios à Diretoria' });
+  assert.equal(r.status, 201);
+  const pz = r.corpo;
+  assert.equal(pz.vencimento, '2027-03-15');
+  assert.equal(pz.processo_titulo, 'MS Leito UTI');
+  assert.equal(pz.avisos_enviados, '', 'nenhum aviso ainda');
+  const lemb = await db.get('SELECT * FROM lembretes WHERE origem = ?', `prazo|${pz.id}`);
+  assert.equal(lemb.titulo, 'Prazo: Contestação');
+  assert.equal(lemb.tipo, 'prazo');
+  assert.equal(lemb.processo_id, proc.id);
+  assert.equal(lemb.data_hora, '2027-03-15T21:00:00.000Z', 'na agenda às 18h do vencimento');
+  assert.ok(lemb.notificado_em, 'o lembrete não avisa sozinho');
+
+  // dias corridos
+  const c = (await add({ descricao: 'Informações', data_inicio: '2027-03-01', quantidade: 10, unidade: 'corridos' })).corpo;
+  assert.equal(c.vencimento, '2027-03-11');
+  // corridos terminando em dia sem expediente → próximo dia útil (CPC, art. 224, § 1º)
+  const sab = (await add({ descricao: 'Manifestação', data_inicio: '2027-03-03', quantidade: 10, unidade: 'corridos' })).corpo;
+  assert.equal(sab.vencimento, '2027-03-15', 'sábado 13/03 → segunda 15/03');
+  const recesso = (await add({ descricao: 'Recesso', data_inicio: '2026-12-10', quantidade: 10, unidade: 'corridos' })).corpo;
+  assert.equal(recesso.vencimento, '2027-01-21', 'cai no recesso → 21/01');
+  const calc = (await req('/api/prazos/calcular', { metodo: 'POST', corpo: { data: '2027-03-03', quantidade: 10, unidade: 'corridos', prorrogar: true } })).corpo;
+  assert.match(calc.observacao, /prorrogado/);
+  assert.equal((await req('/api/prazos/calcular', { metodo: 'POST', corpo: { data: '2027-03-03', quantidade: 10, unidade: 'corridos' } })).corpo.data, '2027-03-13', 'cumprimento de liminar: sem prorrogação');
+  await db.run('DELETE FROM prazos WHERE id IN (?, ?)', sab.id, recesso.id);
+
+  // avisos: nada antes da hora; 5 dias úteis antes às 8h; não repete; pulando para o dia avisa só uma vez
+  const avisos = async () => (await db.all("SELECT titulo, link FROM notificacoes WHERE tipo = 'prazo' ORDER BY id")).filter((n) => n.titulo.includes('Contestação'));
+  await db.run("UPDATE prazos SET situacao = 'cumprido' WHERE id = ?", c.id);
+  assert.equal(await verificarAvisosPrazos(db, new Date('2027-03-08T10:59:00Z')), 0);
+  assert.equal(await verificarAvisosPrazos(db, new Date('2027-03-08T11:00:00Z')), 1);
+  assert.equal(await verificarAvisosPrazos(db, new Date('2027-03-08T15:00:00Z')), 0, 'não repete');
+  let lista = await avisos();
+  assert.match(lista.at(-1).titulo, /vence em 5 dias úteis \(15\/03\): Contestação/);
+  assert.equal(lista.at(-1).link, `/#/processos/${proc.id}?aba=lembretes`);
+  assert.equal(await verificarAvisosPrazos(db, new Date('2027-03-12T12:00:00Z')), 1, 'perdeu o de 2 dias: manda um só');
+  lista = await avisos();
+  assert.match(lista.at(-1).titulo, /vence no próximo dia útil/);
+  assert.equal((await db.get('SELECT avisos_enviados FROM prazos WHERE id = ?', pz.id)).avisos_enviados, '5,2,1');
+  assert.equal(await verificarAvisosPrazos(db, new Date('2027-03-15T11:05:00Z')), 1);
+  assert.match((await avisos()).at(-1).titulo, /vence HOJE/);
+  assert.equal(await verificarAvisosPrazos(db, new Date('2027-03-16T11:05:00Z')), 0, 'depois do vencimento não avisa');
+
+  // mudar o vencimento recomeça os avisos (os que já passaram não são mandados atrasados)
+  const ed = (await req(`/api/prazos/${pz.id}`, { metodo: 'PUT', corpo: { vencimento: '2030-06-14' } })).corpo;
+  assert.equal(ed.avisos_enviados, '');
+  assert.equal((await db.get('SELECT data_hora FROM lembretes WHERE origem = ?', `prazo|${pz.id}`)).data_hora, '2030-06-14T21:00:00.000Z');
+  // mudar intimação/prazo sem vencimento → recalcula
+  const rec = (await req(`/api/prazos/${pz.id}`, { metodo: 'PUT', corpo: { data_inicio: '2027-03-01', quantidade: 15 } })).corpo;
+  assert.equal(rec.vencimento, '2027-03-22');
+  // prazo criado com avisos no passado: já nascem como enviados
+  const ontem = (await add({ descricao: 'Antigo', vencimento: '2020-01-10' })).corpo;
+  assert.equal(ontem.avisos_enviados, '5,2,1,0');
+
+  // listas
+  let abertos = (await req('/api/prazos?situacao=aberto')).corpo;
+  assert.ok(abertos.some((x) => x.id === pz.id) && !abertos.some((x) => x.id === c.id));
+  assert.equal(typeof abertos[0].dias_uteis, 'number');
+  const det = (await req(`/api/processos/${proc.id}`)).corpo;
+  assert.equal(det.prazos.length, 3);
+  assert.equal(det.prazos[0].situacao, 'aberto');
+  const painel = (await req('/api/painel')).corpo;
+  assert.ok(painel.prazos.some((x) => x.id === pz.id));
+  assert.ok(painel.prazosAbertos >= 2);
+  assert.ok((await req('/api/prazos/contagem')).corpo.vencidos >= 1);
+
+  // concluir pelo lembrete (Agenda/Hoje) = prazo cumprido; reabrir também volta
+  const lid = (await db.get('SELECT id FROM lembretes WHERE origem = ?', `prazo|${pz.id}`)).id;
+  await req(`/api/lembretes/${lid}`, { metodo: 'PUT', corpo: { concluido: true } });
+  let p2 = (await req(`/api/prazos/${pz.id}`)).corpo;
+  assert.equal(p2.situacao, 'cumprido');
+  assert.ok(p2.cumprido_em);
+  await req(`/api/lembretes/${lid}`, { metodo: 'PUT', corpo: { concluido: false } });
+  assert.equal((await req(`/api/prazos/${pz.id}`)).corpo.situacao, 'aberto');
+  // cumprir pelo prazo conclui o lembrete
+  await req(`/api/prazos/${pz.id}`, { metodo: 'PUT', corpo: { situacao: 'cumprido' } });
+  assert.equal((await db.get('SELECT concluido FROM lembretes WHERE id = ?', lid)).concluido, 1);
+
+  // excluir remove o lembrete
+  assert.equal((await req(`/api/prazos/${pz.id}`, { metodo: 'DELETE' })).status, 200);
+  assert.equal(await db.get('SELECT id FROM lembretes WHERE origem = ?', `prazo|${pz.id}`), undefined);
+  assert.equal((await req(`/api/prazos/${pz.id}`)).status, 404);
 });

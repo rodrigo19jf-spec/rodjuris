@@ -372,6 +372,7 @@ const ICONES = {
   processos: '<path d="M4 4h10l6 6v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M14 4v6h6M7 14h10M7 18h6"/>',
   publicacoes: '<path d="M4 5h13a2 2 0 0 1 2 2v12a2 2 0 0 0 2-2V8M4 5v13a2 2 0 0 0 2 2h13M8 9h7M8 13h7M8 17h4"/>',
   agenda: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  prazos: '<path d="M6 2h12M6 22h12"/><path d="M7 2v3.5a5 5 0 0 0 2.5 4.3L12 11.5l2.5-1.7A5 5 0 0 0 17 5.5V2M7 22v-3.5a5 5 0 0 1 2.5-4.3L12 12.5l2.5 1.7A5 5 0 0 1 17 18.5V22"/>',
   lembretes: '<path d="M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zM18 16V11a6 6 0 1 0-12 0v5l-2 2h16z"/>',
   audiencias: '<path d="M12 3v3M5 21h14M7 21V11h10v10M4 11h16L12 6z"/>',
   anotacoes: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
@@ -477,6 +478,7 @@ const MENU = [
   // [endereço, ícone, nome, nome curto (menu inferior do celular)]
   ['#/', 'painel', 'Painel', 'Painel'],
   ['#/processos', 'processos', 'Processos', 'Proc.'],
+  ['#/prazos', 'prazos', 'Prazos', 'Prazos'],
   ['#/publicacoes', 'publicacoes', 'Publicações', 'Publ.'],
   ['#/agenda', 'agenda', 'Agenda', 'Agenda'],
   ['#/lembretes', 'lembretes', 'Lembretes', 'Lembr.'],
@@ -610,6 +612,7 @@ async function rotear() {
     else if (raiz === 'processos') await telaProcessos(c);
     else if (raiz === 'publicacoes') await telaPublicacoes(c);
     else if (raiz === 'agenda') await telaAgenda(c);
+    else if (raiz === 'prazos') await telaPrazos(c);
     else if (raiz === 'lembretes') await telaLembretes(c);
     else if (raiz === 'anotacoes') await telaAnotacoes(c);
     else if (raiz === 'fluxos') await telaFluxos(c);
@@ -667,7 +670,12 @@ function ligarLembretes(raiz, lista, aoMudar) {
     }),
   );
   $$('.editar-lembrete', raiz).forEach((b) =>
-    b.addEventListener('click', () => formLembrete(lista.find((l) => String(l.id) === b.dataset.id), aoMudar)),
+    b.addEventListener('click', async () => {
+      const l = lista.find((x) => String(x.id) === b.dataset.id);
+      // Lembrete criado por um prazo processual → edita o prazo (vencimento, intimação…)
+      if (String(l?.origem || '').startsWith('prazo|')) return formPrazo(await api(`/prazos/${l.origem.split('|')[1]}`), aoMudar);
+      formLembrete(l, aoMudar);
+    }),
   );
 }
 
@@ -731,7 +739,8 @@ function montarQuadroHoje(lembretes, externos) {
     const k = ymdLocal(new Date(l.data_hora));
     if (!itens[k]) continue;
     if (k === kHoje) lembretesHoje.push(l);
-    itens[k].push({ ordem: l.data_hora, inicio: new Date(l.data_hora), fim: new Date(l.data_hora), diaTodo: false, cor: corLembrete(l), html: () => linhaHojeLembrete(l) });
+    const ehPrazo = String(l.origem || '').startsWith('prazo|'); // vencimento: vale o dia todo, fica no topo
+    itens[k].push({ ordem: ehPrazo ? '  ' : l.data_hora, inicio: new Date(l.data_hora), fim: new Date(l.data_hora), diaTodo: ehPrazo, cor: corLembrete(l), html: () => linhaHojeLembrete(l) });
   }
   for (const e of externos) {
     for (const [k, parte] of diasDoEvento(e)) {
@@ -786,7 +795,7 @@ function montarQuadroHoje(lembretes, externos) {
 function linhaHojeLembrete(l) {
   const atrasado = !l.concluido && new Date(l.data_hora) < new Date();
   return `
-    <span class="hoje-hora">${fmtHora(l.data_hora)}</span>
+    <span class="hoje-hora">${String(l.origem || '').startsWith('prazo|') ? '<span title="Vencimento do prazo">⏳ Vence</span>' : fmtHora(l.data_hora)}</span>
     <span class="hoje-barra"></span>
     <div class="hoje-corpo ${l.concluido ? 'concluido' : ''}">
       <div class="hoje-titulo editar-lembrete" data-id="${l.id}" role="button" tabindex="0" title="Abrir para editar" style="cursor:pointer">${esc(l.titulo)}</div>
@@ -830,6 +839,11 @@ async function telaPainel(c) {
       <div class="muted">${(() => { const t = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); return t[0].toUpperCase() + t.slice(1); })()}</div>
     </div>
     ${quadroHoje.html}
+    ${d.prazos?.length ? `<section class="card painel-prazos" style="margin-bottom:1rem">
+      <div class="secao-titulo" style="margin-top:0"><h2>⏳ Prazos em aberto <span class="badge">${d.prazosAbertos}</span></h2><a class="btn pequeno" href="#/prazos">Ver todos</a></div>
+      <div class="pilha" id="painel-prazos">${d.prazos.slice(0, 6).map((x) => htmlPrazo(x, { compacto: true })).join('')}</div>
+      ${d.prazosAbertos > 6 ? `<a class="small" href="#/prazos" style="display:block;margin-top:.5rem">E mais ${d.prazosAbertos - 6} prazo(s) em aberto ›</a>` : ''}
+    </section>` : ''}
     <div class="grade grade-stats">
       <a class="card stat cor-azul" href="#/processos"><span class="stat-icone">${icone('processos')}</span><div><div class="valor">${d.processosAtivos}</div><div class="rotulo">Processos ativos</div></div></a>
       <a class="card stat cor-verde" href="#/processos"><span class="stat-icone">${icone('atualizar')}</span><div><div class="valor">${d.processosMonitorados}</div><div class="rotulo">Monitorados</div></div></a>
@@ -906,6 +920,7 @@ async function telaPainel(c) {
   $$('.cadastrar-de-pub', c).forEach((b) => b.addEventListener('click', () => formProcesso({ numero: b.dataset.numero })));
   $('#novo-lembrete').onclick = () => formLembrete(null, () => telaPainel(c));
   ligarLembretes($('#quadro-hoje'), quadroHoje.lembretes, () => telaPainel(c));
+  if ($('#painel-prazos')) ligarPrazos($('#painel-prazos'), d.prazos, () => telaPainel(c));
   $('#hoje-novo')?.addEventListener('click', () => formLembrete({ data_inicial: ymdLocal(new Date()) }, () => telaPainel(c)));
   $('#marcar-andamentos')?.addEventListener('click', async () => {
     await api('/andamentos/marcar-todos', { metodo: 'POST' });
@@ -1333,7 +1348,7 @@ async function telaProcesso(c, id, abaInicial) {
       <button data-aba="publicacoes">Publicações (${p.publicacoes.length})${naoLidasPub ? ` <span class="badge novo">${naoLidasPub}</span>` : ''}</button>
       <button data-aba="andamentos">Andamentos (${p.andamentos.length})${naoLidosAnd ? ` <span class="badge novo">${naoLidosAnd}</span>` : ''}</button>
       <button data-aba="providencias">Providências (${p.providencias.length})</button>
-      <button data-aba="lembretes">Prazos e lembretes (${p.lembretes.filter((l) => !l.concluido).length})</button>
+      <button data-aba="lembretes">Prazos e lembretes (${p.prazos.filter((x) => x.situacao === 'aberto').length + p.lembretes.filter((l) => !l.concluido && !String(l.origem || '').startsWith('prazo|')).length})${p.prazos.some((x) => x.situacao === 'aberto' && x.dias_corridos <= 0) ? ' <span class="badge erro">!</span>' : ''}</button>
     </div>
     <div id="conteudo-aba"></div>`;
 
@@ -1375,11 +1390,17 @@ async function telaProcesso(c, id, abaInicial) {
       desenhar();
       $('#nova-prov', alvo).onclick = () => formProvidencia(p.id, null, () => telaProcesso(c, id, 'providencias'));
     } else {
+      const outrosLembretes = p.lembretes.filter((l) => !String(l.origem || '').startsWith('prazo|'));
+      const recarregarAba = () => telaProcesso(c, id, 'lembretes');
       alvo.innerHTML = `
-        <div class="acoes" style="margin-bottom:.75rem"><button class="btn primario" id="novo-lemb-proc">${icone('mais')} Novo prazo / lembrete</button></div>
-        <div class="pilha">${p.lembretes.length ? p.lembretes.map((l) => htmlLembrete(l, { mostrarProcesso: false })).join('') : '<div class="card vazio">Nenhum prazo ou lembrete para este processo.</div>'}</div>`;
-      ligarLembretes(alvo, p.lembretes, () => telaProcesso(c, id, 'lembretes'));
-      $('#novo-lemb-proc', alvo).onclick = () => formLembrete({ processo_id: p.id, tipo: 'prazo' }, () => telaProcesso(c, id, 'lembretes'));
+        <div class="secao-titulo" style="margin-top:0"><h2>⏳ Prazos processuais</h2><button class="btn primario pequeno" id="novo-prazo-proc">${icone('mais')} Novo prazo</button></div>
+        <div class="pilha" id="prazos-proc">${p.prazos.length ? p.prazos.map((x) => htmlPrazo(x, { mostrarProcesso: false })).join('') : '<div class="card vazio">Nenhum prazo registrado. Use “Novo prazo” para controlar contestação, informações, recursos etc.</div>'}</div>
+        <div class="secao-titulo"><h2>Lembretes</h2><button class="btn pequeno" id="novo-lemb-proc">${icone('mais')} Novo lembrete</button></div>
+        <div class="pilha">${outrosLembretes.length ? outrosLembretes.map((l) => htmlLembrete(l, { mostrarProcesso: false })).join('') : '<div class="card vazio">Nenhum lembrete para este processo.</div>'}</div>`;
+      ligarPrazos($('#prazos-proc', alvo), p.prazos, recarregarAba);
+      ligarLembretes(alvo, outrosLembretes, recarregarAba);
+      $('#novo-prazo-proc', alvo).onclick = () => formPrazo({ processo_id: p.id }, recarregarAba);
+      $('#novo-lemb-proc', alvo).onclick = () => formLembrete({ processo_id: p.id, tipo: 'lembrete' }, recarregarAba);
     }
   };
   $$('.abas button', c).forEach((b) => (b.onclick = () => mostrar(b.dataset.aba)));
@@ -2149,6 +2170,170 @@ async function telaAnotacoes(c) {
   await carregar();
 }
 
+// ───────────── prazos processuais ─────────────
+const UNIDADES_PRAZO = { uteis: 'dias úteis', corridos: 'dias corridos' };
+const ATOS_SUGERIDOS = ['Contestação', 'Informações (Mandado de Segurança)', 'Manifestação', 'Réplica', 'Contrarrazões', 'Apelação', 'Agravo de instrumento', 'Agravo interno', 'Embargos de declaração', 'Recurso especial', 'Recurso extraordinário', 'Cumprimento de decisão', 'Especificação de provas', 'Alegações finais', 'Impugnação ao cumprimento de sentença', 'Juntada de documentos'];
+let filtroPrazos = 'aberto';
+
+/** Situação do prazo para cores e textos: vencido, hoje, urgente (≤ 2 dias úteis), atencao (≤ 5), normal, cumprido. */
+function estadoPrazo(x) {
+  if (x.situacao === 'cumprido') return { classe: 'cumprido', texto: `Cumprido${x.cumprido_em ? ` em ${fmtData(x.cumprido_em)}` : ''}` };
+  const dc = x.dias_corridos;
+  if (dc < 0) return { classe: 'vencido', texto: `Venceu há ${-dc} dia${dc === -1 ? '' : 's'}` };
+  if (dc === 0) return { classe: 'hoje', texto: 'Vence hoje' };
+  if (dc === 1) return { classe: 'urgente', texto: 'Vence amanhã' };
+  const u = x.dias_uteis;
+  const txt = u <= 1 ? 'Vence no próximo dia útil' : `Faltam ${u} dias úteis`;
+  return { classe: u <= 2 ? 'urgente' : u <= 5 ? 'atencao' : 'normal', texto: txt };
+}
+
+function htmlPrazo(x, { mostrarProcesso = true, compacto = false } = {}) {
+  const st = estadoPrazo(x);
+  const [a, m, d] = x.vencimento.split('-').map(Number);
+  const dt = new Date(a, m - 1, d);
+  const semana = dt.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+  const base = x.quantidade ? `${x.quantidade} ${UNIDADES_PRAZO[x.unidade] || 'dias'}${x.data_inicio ? ` a partir de ${fmtData(x.data_inicio)}` : ''}` : '';
+  return `
+    <div class="prazo-item prazo-${st.classe}" data-prazo="${x.id}">
+      <div class="prazo-data"><strong>${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}</strong><small>${semana}${a !== new Date().getFullYear() ? ` · ${a}` : ''}</small></div>
+      <div class="prazo-corpo">
+        <div class="acoes"><strong class="prazo-titulo">${esc(x.descricao)}</strong><span class="badge prazo-selo">${st.texto}</span></div>
+        ${mostrarProcesso ? `<div class="small"><a href="#/processos/${x.processo_id}?aba=lembretes">${esc(x.processo_titulo || formatarCnj(x.processo_numero))}</a>${x.processo_titulo ? ` <span class="muted mono">${esc(formatarCnj(x.processo_numero))}</span>` : ''}</div>` : ''}
+        ${!compacto && base ? `<div class="small muted">${base}</div>` : ''}
+        ${!compacto && x.observacao ? `<div class="small" style="white-space:pre-line;margin-top:.15rem">${esc(x.observacao)}</div>` : ''}
+      </div>
+      <div class="prazo-acoes">
+        <label class="check small" title="${x.situacao === 'cumprido' ? 'Reabrir o prazo' : 'Marcar como cumprido'}"><input type="checkbox" class="cumprir-prazo" data-id="${x.id}" ${x.situacao === 'cumprido' ? 'checked' : ''}> <span class="so-desktop">Cumprido</span></label>
+        <button class="btn pequeno editar-prazo" data-id="${x.id}">Editar</button>
+      </div>
+    </div>`;
+}
+
+function ligarPrazos(raiz, lista, aoMudar) {
+  if (!raiz) return;
+  $$('.cumprir-prazo', raiz).forEach((cb) =>
+    cb.addEventListener('change', async () => {
+      await api(`/prazos/${cb.dataset.id}`, { metodo: 'PUT', corpo: { situacao: cb.checked ? 'cumprido' : 'aberto' } });
+      toast(cb.checked ? 'Prazo marcado como cumprido.' : 'Prazo reaberto.');
+      aoMudar?.();
+    }),
+  );
+  $$('.editar-prazo', raiz).forEach((b) =>
+    b.addEventListener('click', () => formPrazo(lista.find((x) => String(x.id) === b.dataset.id), aoMudar)),
+  );
+}
+
+async function formPrazo(prazo = null, aoSalvar) {
+  const editando = !!prazo?.id;
+  const x = prazo || {};
+  if (!processosCache.length) await carregarProcessosCache().catch(() => {});
+  const hoje = ymdLocal(new Date());
+  abrirModal(editando ? 'Editar prazo' : 'Novo prazo processual', `
+    <form id="form-prazo">
+      <div class="campo"><label for="pz-proc">Processo *</label>
+        <select id="pz-proc" required ${editando ? 'disabled' : ''}><option value="">— Escolha o processo —</option>${processosCache.map((p) => `<option value="${p.id}" ${String(x.processo_id || '') === String(p.id) ? 'selected' : ''}>${esc((p.titulo || p.cliente || 'Processo') + ' · ' + formatarCnj(p.numero))}</option>`).join('')}</select></div>
+      <div class="campo"><label for="pz-desc">Ato / prazo *</label>
+        <input id="pz-desc" required maxlength="200" list="pz-atos" value="${esc(x.descricao || '')}" placeholder="Ex.: Contestação, Informações, Contrarrazões">
+        <datalist id="pz-atos">${ATOS_SUGERIDOS.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
+      <div class="campos-3">
+        <div class="campo"><label for="pz-ini">Intimação / ciência</label><input type="date" id="pz-ini" value="${esc(x.data_inicio || (editando ? '' : hoje))}"></div>
+        <div class="campo"><label for="pz-qtd">Prazo (dias)</label><input type="number" id="pz-qtd" min="1" max="3650" inputmode="numeric" value="${esc(x.quantidade ?? '')}" placeholder="15"></div>
+        <div class="campo"><label for="pz-unid">Contagem</label><select id="pz-unid">${Object.entries(UNIDADES_PRAZO).map(([k, v]) => `<option value="${k}" ${(x.unidade || 'uteis') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      </div>
+      <div class="campo"><label for="pz-venc">Vencimento (último dia) *</label>
+        <input type="date" id="pz-venc" required value="${esc(x.vencimento || '')}">
+        <div class="ajuda" id="pz-calc-obs">Preenchido automaticamente pela intimação e pelo prazo; você pode ajustar.</div></div>
+      <div class="campo"><label for="pz-obs">Observações</label><textarea id="pz-obs" placeholder="Ex.: pedir subsídios à Diretoria Assistencial até 10/12">${esc(x.observacao || '')}</textarea></div>
+      <div class="alerta-caixa info small" style="margin-bottom:.75rem">Digite o prazo já com eventual dobro (ex.: 30 para contestação da Fazenda). O cálculo desconta fins de semana, feriados nacionais e o recesso de 20/12 a 20/1, mas <strong>não</strong> feriados estaduais/municipais nem suspensões do TJMG — confira o vencimento. Avisos no celular e e-mail: 5, 2 e 1 dia útil antes e no dia, às 8h.</div>
+      <div id="erro-prazo" class="alerta-caixa erro" hidden></div>
+      <footer>
+        ${editando ? '<button type="button" class="btn perigo" id="excluir-prazo" style="margin-right:auto">Excluir</button>' : ''}
+        <button type="button" class="btn" data-fechar>Cancelar</button><button class="btn primario">Salvar</button>
+      </footer>
+    </form>`, {
+    aoAbrir: (m, fechar) => {
+      let vencManual = editando;
+      const recalcular = async () => {
+        const data = $('#pz-ini', m).value;
+        const quantidade = Number($('#pz-qtd', m).value);
+        if (!data || !quantidade) return;
+        try {
+          const r = await api('/prazos/calcular', { metodo: 'POST', corpo: { data, quantidade, unidade: $('#pz-unid', m).value, prorrogar: true } });
+          $('#pz-venc', m).value = r.data;
+          vencManual = false;
+          const [a, mm, d] = r.data.split('-').map(Number);
+          $('#pz-calc-obs', m).textContent = `Vence ${new Date(a, mm - 1, d).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' })}. ${r.observacao}`;
+        } catch {
+          /* mantém o que está */
+        }
+      };
+      ['#pz-ini', '#pz-qtd', '#pz-unid'].forEach((sel) => $(sel, m).addEventListener('input', recalcular));
+      $('#pz-venc', m).addEventListener('input', () => (vencManual = true));
+      if (!editando) $('#pz-desc', m).focus();
+      $('#excluir-prazo', m)?.addEventListener('click', async () => {
+        fechar();
+        if (!(await confirmar(`Excluir o prazo “${x.descricao}”?`))) return;
+        await api(`/prazos/${x.id}`, { metodo: 'DELETE' });
+        toast('Prazo excluído.');
+        aoSalvar?.();
+      });
+      $('#form-prazo', m).onsubmit = async (e) => {
+        e.preventDefault();
+        const corpo = {
+          descricao: $('#pz-desc', m).value,
+          data_inicio: $('#pz-ini', m).value || null,
+          quantidade: $('#pz-qtd', m).value ? Number($('#pz-qtd', m).value) : null,
+          unidade: $('#pz-unid', m).value,
+          vencimento: $('#pz-venc', m).value || null,
+          observacao: $('#pz-obs', m).value,
+        };
+        try {
+          if (editando) await api(`/prazos/${x.id}`, { metodo: 'PUT', corpo });
+          else {
+            const pid = $('#pz-proc', m).value;
+            if (!pid) throw new Error('Escolha o processo.');
+            await api(`/processos/${pid}/prazos`, { metodo: 'POST', corpo });
+          }
+          fechar();
+          toast('Prazo salvo.');
+          aoSalvar?.();
+        } catch (err) {
+          $('#erro-prazo', m).textContent = err.message;
+          $('#erro-prazo', m).hidden = false;
+        }
+      };
+    },
+  });
+}
+
+async function telaPrazos(c) {
+  definirTopo('Prazos', { acoes: `<button class="btn primario" id="novo-prazo">${icone('mais')}<span class="so-desktop">Novo prazo</span></button>` });
+  const [cont, lista] = await Promise.all([api('/prazos/contagem'), api(`/prazos${filtroPrazos === 'todos' ? '' : `?situacao=${filtroPrazos}`}`)]);
+  const grupos = filtroPrazos === 'aberto'
+    ? [
+        ['Vencidos', lista.filter((x) => x.dias_corridos < 0)],
+        ['Vencem hoje', lista.filter((x) => x.dias_corridos === 0)],
+        ['Próximos 5 dias úteis', lista.filter((x) => x.dias_corridos > 0 && x.dias_uteis <= 5)],
+        ['Mais adiante', lista.filter((x) => x.dias_corridos > 0 && x.dias_uteis > 5)],
+      ].filter(([, l]) => l.length)
+    : [[filtroPrazos === 'cumprido' ? 'Cumpridos (mais recentes primeiro)' : 'Todos', lista]];
+  c.innerHTML = `
+    <div class="subabas" role="tablist" aria-label="Situação dos prazos">
+      ${[['aberto', 'Em aberto', cont.abertos], ['cumprido', 'Cumpridos', cont.cumpridos], ['todos', 'Todos', cont.todos]]
+        .map(([k, n, q]) => `<button class="subaba ${filtroPrazos === k ? 'ativa' : ''}" data-filtro="${k}">${n} <span class="cont">${q}</span></button>`).join('')}
+    </div>
+    ${filtroPrazos === 'aberto' && cont.vencidos ? `<div class="alerta-caixa erro small" style="margin-bottom:.75rem">${cont.vencidos} prazo(s) vencido(s) ainda em aberto — marque como cumprido ou ajuste o vencimento.</div>` : ''}
+    <div id="lista-prazos">
+      ${lista.length
+        ? grupos.map(([titulo, l]) => `<h3 class="grupo-prazos">${titulo} <span class="muted small">(${l.length})</span></h3><div class="pilha">${l.map((x) => htmlPrazo(x)).join('')}</div>`).join('')
+        : `<div class="card vazio">${filtroPrazos === 'aberto' ? 'Nenhum prazo em aberto. Use “Novo prazo” para registrar contestação, informações, recursos etc.' : 'Nada por aqui.'}</div>`}
+    </div>`;
+  const recarregar = () => telaPrazos(c);
+  $$('.subaba[data-filtro]', c).forEach((b) => (b.onclick = () => { filtroPrazos = b.dataset.filtro; recarregar(); }));
+  $('#novo-prazo').onclick = () => formPrazo(null, recarregar);
+  ligarPrazos($('#lista-prazos'), lista, recarregar);
+}
+
 // ───────────── lembretes ─────────────
 async function formLembrete(l = null, aoSalvar) {
   const editando = !!l?.id;
@@ -2277,7 +2462,7 @@ async function telaAgenda(c) {
     const exts = extPorDia[k] || [];
     const total = evs.length + exts.length;
     const chips = [
-      ...evs.map((e) => ({ k: e.data_hora, html: `<span class="evento-chip externo ${e.concluido ? 'feito' : ''}" style="--cor:${esc(corLembrete(e))}">${fmtHora(e.data_hora)} ${esc(e.titulo)}</span>` })),
+      ...evs.map((e) => ({ k: String(e.origem || '').startsWith('prazo|') ? ' ~~' : e.data_hora, html: `<span class="evento-chip externo ${e.concluido ? 'feito' : ''}" style="--cor:${esc(corLembrete(e))}">${String(e.origem || '').startsWith('prazo|') ? '⏳ ' + esc(e.titulo.replace(/^Prazo: /, 'Prazo ')) : `${fmtHora(e.data_hora)} ${esc(e.titulo)}`}</span>` })),
       ...exts.map((e) => ({ k: chaveOrdemExterno(e), html: chipExterno(e, d.getDay() === 0) })),
     ].sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0));
     dias.push(`

@@ -203,6 +203,24 @@ CREATE TABLE IF NOT EXISTS eventos_externos (
 );
 CREATE INDEX IF NOT EXISTS idx_eventos_externos_inicio ON eventos_externos (inicio);
 
+CREATE TABLE IF NOT EXISTS prazos (
+  id SERIAL PRIMARY KEY,
+  processo_id INTEGER NOT NULL REFERENCES processos(id) ON DELETE CASCADE,
+  descricao TEXT NOT NULL,               -- ato a praticar (ex.: Contestação, Informações, Contrarrazões)
+  data_inicio TEXT,                      -- data da intimação/ciência (AAAA-MM-DD)
+  quantidade INTEGER,                    -- prazo em dias (já com eventual dobro)
+  unidade TEXT NOT NULL DEFAULT 'uteis', -- uteis | corridos
+  vencimento TEXT NOT NULL,              -- último dia (AAAA-MM-DD)
+  observacao TEXT,
+  situacao TEXT NOT NULL DEFAULT 'aberto', -- aberto | cumprido
+  cumprido_em TEXT,
+  avisos_enviados TEXT NOT NULL DEFAULT '', -- ex.: '5,2' (dias úteis antes já avisados)
+  criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL},
+  atualizado_em TEXT NOT NULL DEFAULT ${AGORA_SQL}
+);
+CREATE INDEX IF NOT EXISTS ix_prazos_vencimento ON prazos (situacao, vencimento);
+CREATE INDEX IF NOT EXISTS ix_prazos_processo ON prazos (processo_id);
+
 CREATE TABLE IF NOT EXISTS recursos (
   id SERIAL PRIMARY KEY,
   processo_id INTEGER NOT NULL REFERENCES processos(id) ON DELETE CASCADE,
@@ -374,6 +392,24 @@ CREATE INDEX IF NOT EXISTS idx_eventos_externos_inicio ON eventos_externos (inic
   // Cor dos compromissos (azul = trabalho, padrão) e calendários do iPhone em verde (pessoais).
   `ALTER TABLE lembretes ADD COLUMN IF NOT EXISTS cor TEXT;
    UPDATE calendarios_externos SET cor = '#16a085';`,
+  // Prazos processuais registrados nos processos (com avisos 5, 2 e 1 dia útil antes e no dia).
+  `CREATE TABLE IF NOT EXISTS prazos (
+  id SERIAL PRIMARY KEY,
+  processo_id INTEGER NOT NULL REFERENCES processos(id) ON DELETE CASCADE,
+  descricao TEXT NOT NULL,               -- ato a praticar (ex.: Contestação, Informações, Contrarrazões)
+  data_inicio TEXT,                      -- data da intimação/ciência (AAAA-MM-DD)
+  quantidade INTEGER,                    -- prazo em dias (já com eventual dobro)
+  unidade TEXT NOT NULL DEFAULT 'uteis', -- uteis | corridos
+  vencimento TEXT NOT NULL,              -- último dia (AAAA-MM-DD)
+  observacao TEXT,
+  situacao TEXT NOT NULL DEFAULT 'aberto', -- aberto | cumprido
+  cumprido_em TEXT,
+  avisos_enviados TEXT NOT NULL DEFAULT '', -- ex.: '5,2' (dias úteis antes já avisados)
+  criado_em TEXT NOT NULL DEFAULT ${AGORA_SQL},
+  atualizado_em TEXT NOT NULL DEFAULT ${AGORA_SQL}
+);
+CREATE INDEX IF NOT EXISTS ix_prazos_vencimento ON prazos (situacao, vencimento);
+CREATE INDEX IF NOT EXISTS ix_prazos_processo ON prazos (processo_id);`,
 ];
 
 /** Cria as tabelas (se preciso) e aplica as migrações pendentes. `exec` roda SQL sem parâmetros. */

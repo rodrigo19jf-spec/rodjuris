@@ -1,5 +1,6 @@
 import express from 'express';
 import { processosDiarios } from './resumo.js';
+import { UNIDADES_PRAZO, avisosIniciais, ehLembreteDePrazo, enriquecerPrazo, prazoDoLembrete, sincronizarLembretePrazo } from './prazos_processuais.js';
 import { mascararLink, normalizarLinkCalendario, sincronizarCalendario, sincronizarCalendarios } from './calendario_ics.js';
 import { TIPOS_DEMANDA, preencherTipoDemanda } from './tipos_demanda.js';
 import { calcularProximaConsulta, ehLembreteDeConsulta, processoDoLembrete, registrarConsulta, sincronizarConsulta } from './consulta.js';
@@ -372,6 +373,14 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
         liminares,
         audiencias,
         diario,
+        prazos: (
+          await db.all(
+            `SELECT pz.*, pr.titulo AS processo_titulo, pr.numero AS processo_numero
+               FROM prazos pz JOIN processos pr ON pr.id = pz.processo_id
+              WHERE pz.situacao = 'aberto' ORDER BY pz.vencimento, pz.id LIMIT 12`,
+          )
+        ).map((x) => enriquecerPrazo(x)),
+        prazosAbertos: await db.valor("SELECT COUNT(*)::int FROM prazos WHERE situacao = 'aberto'"),
       });
     }),
   );
@@ -608,6 +617,8 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       if (!p) return erro(res, 404, 'Processo não encontrado.');
       p.audiencias = await req.db.all('SELECT * FROM audiencias WHERE numero_processo = ? ORDER BY data DESC, hora DESC NULLS LAST', p.numero);
       p.recursos = await req.db.all('SELECT * FROM recursos WHERE processo_id = ? ORDER BY id', p.id);
+      const hojePz = dataBrasilia(agoraIso());
+      p.prazos = (await req.db.all("SELECT * FROM prazos WHERE processo_id = ? ORDER BY CASE WHEN situacao = 'aberto' THEN 0 ELSE 1 END, vencimento", p.id)).map((x) => enriquecerPrazo(x, hojePz));
       [p.publicacoes, p.andamentos, p.lembretes, p.providencias] = await Promise.all([
         req.db.all('SELECT * FROM publicacoes WHERE processo_id = ? ORDER BY data_disponibilizacao DESC, id DESC LIMIT 200', p.id),
         req.db.all('SELECT * FROM andamentos WHERE processo_id = ? ORDER BY data DESC LIMIT 300', p.id),
@@ -1058,7 +1069,7 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
         return erro(res, 400, e.message);
       }
       // Mudou a data ou a antecedência → volta a avisar.
-      const reagendar = d.data_hora !== atual.data_hora || d.antecedencia_min !== atual.antecedencia_min;
+      const reagendar = !ehLembreteDePrazo(atual) && (d.data_hora !== atual.data_hora || d.antecedencia_min !== atual.antecedencia_min);
       const cols = Object.keys(d);
       await req.db.run(
         `UPDATE lembretes SET ${cols.map((c) => `${c} = ?`).join(', ')}${reagendar ? ', notificado_em = NULL' : ''} WHERE id = ?`,
@@ -1067,6 +1078,21 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       );
       // Concluir o lembrete de consulta aos autos = "consultei": agenda a próxima.
       if (ehLembreteDeConsulta(atual) && d.concluido && !atual.concluido) await registrarConsulta(req.db, processoDoLembrete(atual));
+      // Concluir/reabrir o lembrete de um prazo = marcar o prazo como cumprido/aberto.
+      if (ehLembreteDePrazo(atual) && d.concluido !== atual.concluido) {
+        const pz = await req.db.get('SELECT * FROM prazos WHERE id = ?', prazoDoLembrete(atual));
+        if (pz) {
+          const cumprido = !!d.concluido;
+          await req.db.run(
+            'UPDATE prazos SET situacao = ?, cumprido_em = ?, avisos_enviados = ?, atualizado_em = ? WHERE id = ?',
+            cumprido ? 'cumprido' : 'aberto',
+            cumprido ? dataBrasilia(agoraIso()) : null,
+            cumprido ? pz.avisos_enviados : avisosIniciais(pz.vencimento),
+            agoraIso(),
+            pz.id,
+          );
+        }
+      }
       res.json(await req.db.get('SELECT * FROM lembretes WHERE id = ?', atual.id));
     }),
   );
@@ -1484,6 +1510,151 @@ export function criarApp(banco, { fetchFn = fetch } = {}) {
       );
       // Eventos com hora: confere o período com precisão (a consulta acima é larga por causa dos de dia inteiro).
       res.json(linhas.filter((e) => e.dia_inteiro || (new Date(e.fim) >= de && new Date(e.inicio) < ate)));
+    }),
+  );
+
+  // ───────────── prazos processuais ─────────────
+  async function dadosPrazo(body, atual = {}) {
+    const b = { ...atual, ...body };
+    const descricao = texto(b.descricao, 200);
+    if (!descricao) throw new Error('Informe o ato/prazo (ex.: Contestação).');
+    // data real (rejeita 31/02 etc.): ida e volta tem de dar a mesma data
+    const dataOk = (v) => {
+      if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(String(v))) return null;
+      const d = new Date(`${v}T12:00:00Z`);
+      return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === String(v) ? String(v) : null;
+    };
+    const unidade = UNIDADES_PRAZO[b.unidade] ? b.unidade : 'uteis';
+    const quantidade = b.quantidade === '' || b.quantidade == null ? null : Math.round(Number(b.quantidade));
+    if (quantidade != null && !(quantidade >= 1 && quantidade <= 3650)) throw new Error('Prazo em dias inválido.');
+    const data_inicio = dataOk(b.data_inicio);
+    if (b.data_inicio && !data_inicio) throw new Error('Data da intimação inválida.');
+    let vencimento = dataOk(b.vencimento);
+    if (b.vencimento && !vencimento) throw new Error('Data de vencimento inválida.');
+    // Sem vencimento informado: calcula pela intimação + prazo.
+    if (!vencimento && data_inicio && quantidade) vencimento = calcularPrazo({ data: data_inicio, quantidade, unidade, prorrogar: true }).data;
+    if (!vencimento) throw new Error('Informe o vencimento ou a data da intimação e o prazo.');
+    const situacao = b.situacao === 'cumprido' ? 'cumprido' : 'aberto';
+    return {
+      descricao,
+      data_inicio,
+      quantidade,
+      unidade,
+      vencimento,
+      observacao: texto(b.observacao, 2000),
+      situacao,
+      cumprido_em: situacao === 'cumprido' ? (atual.situacao === 'cumprido' ? atual.cumprido_em : dataBrasilia(agoraIso())) : null,
+    };
+  }
+
+  const SELECT_PRAZOS = `SELECT pz.*, pr.titulo AS processo_titulo, pr.numero AS processo_numero, pr.cliente AS processo_cliente
+                           FROM prazos pz JOIN processos pr ON pr.id = pz.processo_id`;
+
+  app.get(
+    '/api/prazos',
+    a(async (req, res) => {
+      const where = [];
+      const params = [];
+      if (req.query.situacao === 'aberto' || req.query.situacao === 'cumprido') {
+        where.push('pz.situacao = ?');
+        params.push(req.query.situacao);
+      }
+      if (req.query.processo_id) {
+        where.push('pz.processo_id = ?');
+        params.push(idNum(req.query.processo_id) || 0);
+      }
+      const ordem = req.query.situacao === 'cumprido' ? 'pz.vencimento DESC, pz.id DESC' : 'pz.situacao, pz.vencimento, pz.id';
+      const linhas = await req.db.all(`${SELECT_PRAZOS} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${ordem} LIMIT 500`, ...params);
+      const hoje = dataBrasilia(agoraIso());
+      res.json(linhas.map((p) => enriquecerPrazo(p, hoje)));
+    }),
+  );
+
+  app.get(
+    '/api/prazos/contagem',
+    a(async (req, res) => {
+      const hoje = dataBrasilia(agoraIso());
+      const r = await req.db.get(
+        `SELECT COUNT(*) FILTER (WHERE situacao = 'aberto')::int AS abertos,
+                COUNT(*) FILTER (WHERE situacao = 'aberto' AND vencimento < ?)::int AS vencidos,
+                COUNT(*) FILTER (WHERE situacao = 'cumprido')::int AS cumpridos,
+                COUNT(*)::int AS todos
+           FROM prazos`,
+        hoje,
+      );
+      res.json(r);
+    }),
+  );
+
+  app.get(
+    '/api/prazos/:id',
+    a(async (req, res) => {
+      const p = await req.db.get(`${SELECT_PRAZOS} WHERE pz.id = ?`, idNum(req.params.id) || 0);
+      if (!p) return erro(res, 404, 'Prazo não encontrado.');
+      res.json(enriquecerPrazo(p));
+    }),
+  );
+
+  app.post(
+    '/api/processos/:id/prazos',
+    a(async (req, res) => {
+      const proc = await processoPorId(req.db, req.params.id);
+      if (!proc) return erro(res, 404, 'Processo não encontrado.');
+      let d;
+      try {
+        d = await dadosPrazo(req.body || {});
+      } catch (e) {
+        return erro(res, 400, e.message);
+      }
+      d.avisos_enviados = avisosIniciais(d.vencimento);
+      const cols = Object.keys(d);
+      const novo = await req.db.get(
+        `INSERT INTO prazos (processo_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')}) RETURNING id`,
+        proc.id,
+        ...cols.map((c) => d[c]),
+      );
+      await sincronizarLembretePrazo(req.db, novo.id);
+      res.status(201).json(enriquecerPrazo(await req.db.get(`${SELECT_PRAZOS} WHERE pz.id = ?`, novo.id)));
+    }),
+  );
+
+  app.put(
+    '/api/prazos/:id',
+    a(async (req, res) => {
+      const atual = await req.db.get('SELECT * FROM prazos WHERE id = ?', idNum(req.params.id) || 0);
+      if (!atual) return erro(res, 404, 'Prazo não encontrado.');
+      // Mudou a intimação ou o prazo e não mandou vencimento novo → recalcula.
+      const corpo = { ...(req.body || {}) };
+      const mudouBase = ['data_inicio', 'quantidade', 'unidade'].some((k) => corpo[k] !== undefined && String(corpo[k] ?? '') !== String(atual[k] ?? ''));
+      if (mudouBase && corpo.vencimento === undefined) corpo.vencimento = null;
+      let d;
+      try {
+        d = await dadosPrazo(corpo, atual);
+      } catch (e) {
+        return erro(res, 400, e.message);
+      }
+      // Novo vencimento (ou prazo reaberto) → avisos recomeçam a partir de agora.
+      if (d.vencimento !== atual.vencimento || (d.situacao === 'aberto' && atual.situacao === 'cumprido')) d.avisos_enviados = avisosIniciais(d.vencimento);
+      const cols = Object.keys(d);
+      await req.db.run(
+        `UPDATE prazos SET ${cols.map((c) => `${c} = ?`).join(', ')}, atualizado_em = ? WHERE id = ?`,
+        ...cols.map((c) => d[c]),
+        agoraIso(),
+        atual.id,
+      );
+      await sincronizarLembretePrazo(req.db, atual.id);
+      res.json(enriquecerPrazo(await req.db.get(`${SELECT_PRAZOS} WHERE pz.id = ?`, atual.id)));
+    }),
+  );
+
+  app.delete(
+    '/api/prazos/:id',
+    a(async (req, res) => {
+      const id = idNum(req.params.id) || 0;
+      const r = await req.db.run('DELETE FROM prazos WHERE id = ?', id);
+      if (!r.rowCount) return erro(res, 404, 'Prazo não encontrado.');
+      await sincronizarLembretePrazo(req.db, id); // remove o lembrete
+      res.json({ ok: true });
     }),
   );
 

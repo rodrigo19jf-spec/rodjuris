@@ -8,6 +8,7 @@ import { agendarCobrancas } from './cumprimento.js';
 import { agendarConsultasPendentes } from './consulta.js';
 import { preencherTipoDemanda } from './tipos_demanda.js';
 import { sincronizarCalendarios } from './calendario_ics.js';
+import { verificarAvisosPrazos } from './prazos_processuais.js';
 import { dataBrasilia, isoBrasilia, lerIntimacaoComPrazo, parteEhCliente, somarDiasCorridos, vencimentoDiasUteis } from './prazos.js';
 import { formatarDataHora, notificar } from './notificador.js';
 
@@ -625,6 +626,12 @@ export async function executarCiclo(db, { fetchFn = fetch, prazoMs = Infinity, p
   await agendarCobrancas(db); // próxima cobrança das liminares pendentes de cumprimento
   await agendarConsultasPendentes(db); // processos em acompanhamento diário ainda sem consulta agendada
   const lembretes = await verificarLembretes(db);
+  let prazos = 0;
+  try {
+    prazos = await verificarAvisosPrazos(db); // 5, 2 e 1 dia útil antes e no dia, às 8h
+  } catch (e) {
+    console.warn('[prazos]', e.message);
+  }
   const monitor = await verificarTudo(db, { fetchFn, forcar: false, prazoMs, pausaMs });
   let avisosEproc = { novos: 0 };
   try {
@@ -646,6 +653,7 @@ export async function executarCiclo(db, { fetchFn = fetch, prazoMs = Infinity, p
     ...monitor,
     avisosEproc: avisosEproc.novos,
     calendarios: calendarios.calendarios,
+    avisosPrazos: prazos,
     datajudRetentativas: retentativa.processos,
     andamentos: (monitor.andamentos || 0) + retentativa.andamentos,
   };

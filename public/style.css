@@ -633,3 +633,28 @@ a.item-clicavel:hover .seta { color: var(--primary); }
   .hoje-item:has(.hoje-acoes) { grid-template-columns: 3.9rem 4px 1fr auto; }
   .hoje-item:has(.hoje-acoes) .hoje-acoes { grid-column: 4; }
 }
+
+/* prazos processuais */
+.prazo-item { --pz: var(--primary); display: grid; grid-template-columns: 3.6rem 1fr auto; gap: .75rem; align-items: center; padding: .6rem .75rem; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--pz); border-radius: 12px; box-shadow: var(--shadow); }
+.prazo-data { text-align: center; line-height: 1.1; }
+.prazo-data strong { display: block; font-size: 1.05rem; font-variant-numeric: tabular-nums; color: var(--pz); }
+.prazo-data small { font-size: .72rem; color: var(--muted); text-transform: capitalize; }
+.prazo-corpo { min-width: 0; }
+.prazo-titulo { overflow-wrap: anywhere; }
+.prazo-selo { background: color-mix(in srgb, var(--pz) 14%, var(--surface)); color: var(--pz); font-weight: 600; }
+.prazo-acoes { display: flex; align-items: center; gap: .5rem; }
+.prazo-acoes .check { margin: 0; white-space: nowrap; }
+.prazo-acoes input { width: 20px; height: 20px; min-height: 0; margin: 0; }
+.prazo-vencido, .prazo-hoje { --pz: var(--danger); }
+.prazo-vencido { background: color-mix(in srgb, var(--danger) 5%, var(--surface)); }
+.prazo-urgente { --pz: #d35400; }
+.prazo-atencao { --pz: #b8860b; }
+.prazo-normal { --pz: #2980b9; }
+.prazo-cumprido { --pz: #1f7a4d; opacity: .75; }
+.prazo-cumprido .prazo-titulo { text-decoration: line-through; }
+.grupo-prazos { font-size: 1rem; margin: 1rem 0 .5rem; }
+.grupo-prazos:first-child { margin-top: 0; }
+@media (max-width: 760px) {
+  .prazo-item { grid-template-columns: 3.2rem 1fr; }
+  .prazo-acoes { grid-column: 2; justify-content: flex-start; }
+}
